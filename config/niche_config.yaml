@@ -1,0 +1,16 @@
+niche:
+  name: "Technology and corporate case studies"
+  initial_focus: "Computing, semiconductors, and technology company decisions"
+  target_countries: ["US", "GB", "CA", "AU"]
+  default_language: "en-US"
+  target_duration_minutes: [8, 12]
+
+content_mix:
+  evergreen_ratio: 0.7
+  timely_ratio: 0.3
+
+publishing:
+  # A starting experiment only; review actual audience data before changing cadence.
+  videos_per_week: 1
+  human_approval_required_before_tts: true
+  human_approval_required_before_scheduling: true
