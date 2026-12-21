@@ -16,6 +16,45 @@
       </a>
       <div class="topbar-right">
         <span class="local-badge"><span class="status-dot"></span>PRIVATE LOCAL WORKSPACE</span>
+        <div class="connections-wrap">
+          <button
+            id="connections-toggle"
+            class="connections-toggle"
+            type="button"
+            aria-label="Connections and setup"
+            aria-controls="connections-popover"
+            aria-expanded="false"
+            title="Connections and setup"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2.8 19 5.7v5.6c0 4.5-2.8 8-7 9.9-4.2-1.9-7-5.4-7-9.9V5.7l7-2.9Z"></path>
+              <path d="m9 12 2 2 4-4"></path>
+            </svg>
+            <span id="connection-count" class="connection-count">Checking</span>
+          </button>
+          <section id="connections-popover" class="connections-popover" role="dialog" aria-labelledby="connections-title" hidden>
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">PRIVATE ON THIS DEVICE</p>
+                <h2 id="connections-title">Connections & tools</h2>
+              </div>
+              <button id="connections-close" class="popover-close" type="button" aria-label="Close connections">×</button>
+            </div>
+            <p class="panel-intro">Only setup status appears here—never secret key values.</p>
+            <div class="credential-list" aria-label="Configured credentials">
+              <div><span><i class="connection-icon required">✦</i> Gemini research</span><span id="credential-gemini" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">↗</i> YouTube topic discovery</span><span id="credential-youtube" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">§</i> SEC filings feed</span><span id="credential-sec" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">♫</i> ElevenLabs voice</span><span id="credential-elevenlabs" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">♫</i> Cartesia voice</span><span id="credential-cartesia" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">▧</i> Pexels stock video</span><span id="credential-pexels" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">▧</i> Pixabay stock video</span><span id="credential-pixabay" class="credential-state">Checking</span></div>
+              <div class="provider-row"><span><i class="connection-icon required">♫</i> Selected voice</span><span id="credential-provider" class="credential-state">Checking</span></div>
+              <div class="commons-row"><span><i class="connection-icon ready-icon">◎</i> Wikimedia Commons fallback</span><span class="credential-state ready">Available · no key</span></div>
+            </div>
+            <p class="settings-footnote">Research and paid services can have usage costs. You approve a script before rendering.</p>
+          </section>
+        </div>
         <button id="refresh-button" class="button button-quiet" type="button">
           <span aria-hidden="true">↻</span> Refresh
         </button>
@@ -25,14 +64,30 @@
     <main class="page">
       <section class="page-heading">
         <div>
-          <p class="eyebrow">YOUR CREATOR WORKSPACE</p>
-          <h1>From a great story to a finished video.</h1>
-          <p class="subheading">Find a story, build it with evidence, and review every step before it goes anywhere.</p>
+          <p id="page-eyebrow" class="eyebrow">STEP 1 · DISCOVER</p>
+          <h1 id="page-title">Find your next story.</h1>
+          <p id="page-subheading" class="subheading">Explore technology stories or add one you already have in mind.</p>
         </div>
         <div id="updated-at" class="updated-label"><span class="status-dot"></span> Connecting to your workspace…</div>
       </section>
 
-      <section class="hero-banner" aria-label="Start creating">
+      <nav class="step-tabs" role="tablist" aria-label="Video creation steps">
+        <button class="step-tab active" id="step-discover" type="button" role="tab" aria-selected="true" aria-controls="step-content" data-step="discover">
+          <span class="step-number">01</span><span class="step-copy"><strong>Discover</strong><small>Find a story</small></span><span id="step-count-discover" class="step-count">0</span>
+        </button>
+        <button class="step-tab" id="step-research" type="button" role="tab" aria-selected="false" aria-controls="step-content" data-step="research">
+          <span class="step-number">02</span><span class="step-copy"><strong>Research</strong><small>Build evidence</small></span><span id="step-count-research" class="step-count">0</span>
+        </button>
+        <button class="step-tab" id="step-script" type="button" role="tab" aria-selected="false" aria-controls="step-content" data-step="script">
+          <span class="step-number">03</span><span class="step-copy"><strong>Script</strong><small>Draft & approve</small></span><span id="step-count-script" class="step-count">0</span>
+        </button>
+        <button class="step-tab" id="step-video" type="button" role="tab" aria-selected="false" aria-controls="step-content" data-step="video">
+          <span class="step-number">04</span><span class="step-copy"><strong>Video</strong><small>Build & preview</small></span><span id="step-count-video" class="step-count">0</span>
+        </button>
+      </nav>
+
+      <div id="step-content" role="tabpanel" aria-labelledby="step-discover">
+      <section id="hero-banner" class="hero-banner" aria-label="Start creating">
         <div class="hero-copy">
           <span class="hero-kicker"><span aria-hidden="true">✦</span> YOUR NEXT VIDEO STARTS HERE</span>
           <h2>Curiosity, meet your next case study.</h2>
@@ -53,7 +108,7 @@
         <div class="hero-decoration" aria-hidden="true"><span></span><span></span><span></span></div>
       </section>
 
-      <section class="metrics" aria-label="Your pipeline at a glance">
+      <section id="metrics" class="metrics" aria-label="Your pipeline at a glance">
         <article class="metric-card metric-total">
           <span class="metric-icon" aria-hidden="true">▤</span>
           <div><span class="metric-label">In your pipeline</span><strong id="metric-total">—</strong></div>
@@ -78,7 +133,7 @@
 
       <section class="workspace-grid">
         <aside class="left-column">
-          <section class="panel add-panel">
+          <section id="add-panel" class="panel add-panel">
             <div class="panel-heading">
               <div>
                 <p class="eyebrow">GOT A STORY?</p>
@@ -106,19 +161,12 @@
           <section class="panel queue-panel">
             <div class="panel-heading queue-heading">
               <div>
-                <p class="eyebrow">YOUR STORY IDEAS</p>
-                <h2>Video queue <span id="queue-count" class="heading-count">0</span></h2>
+                <p id="queue-eyebrow" class="eyebrow">YOUR STORY IDEAS</p>
+                <h2 id="queue-title">Video queue <span id="queue-count" class="heading-count">0</span></h2>
               </div>
-              <label class="sr-only" for="status-filter">Filter video queue</label>
-              <select id="status-filter" class="input filter-select">
-                <option value="">All stages</option>
-                <option>DISCOVERED</option><option>RESEARCHED</option><option>PACKAGED</option>
-                <option>SCRIPT_APPROVED</option><option>RENDERED</option><option>QA_APPROVED</option>
-                <option>UPLOADED</option><option>ANALYZED</option><option>NEEDS_REVIEW</option>
-                <option>FAILED</option><option>REJECTED</option>
-              </select>
+              <span id="queue-stage-count" class="count-pill">0 stories</span>
             </div>
-            <div class="queue-guide"><span class="guide-dot"></span> Select a story to see its research, script, and next step.</div>
+            <div id="queue-guide" class="queue-guide"><span class="guide-dot"></span> Select a story to see its next step.</div>
             <div id="queue-list" class="queue-list"><p class="empty-note">Loading your stories…</p></div>
           </section>
         </aside>
@@ -133,41 +181,19 @@
             </div>
           </section>
 
-          <section class="panel jobs-panel">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">WHAT’S HAPPENING</p>
-                <h2>Recent activity</h2>
-              </div>
-              <span id="active-job-count" class="count-pill">0 active</span>
-            </div>
-            <div id="jobs-list" class="jobs-list"><p class="empty-note">Your recent tasks will show up here.</p></div>
-          </section>
-
-          <section class="panel settings-panel">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">WORKSPACE CHECK</p>
-                <h2>Connections & tools</h2>
-              </div>
-              <span class="private-note"><span class="status-dot"></span> Keys stay on this device</span>
-            </div>
-            <p class="panel-intro">Only setup status is shown here—never your secret key values.</p>
-            <div class="credential-list" aria-label="Configured credentials">
-              <div><span><i class="connection-icon required">✦</i> Gemini research</span><span id="credential-gemini" class="credential-state">Checking</span></div>
-              <div><span><i class="connection-icon">↗</i> YouTube topic discovery</span><span id="credential-youtube" class="credential-state">Checking</span></div>
-              <div><span><i class="connection-icon">§</i> SEC filings feed</span><span id="credential-sec" class="credential-state">Checking</span></div>
-              <div><span><i class="connection-icon">♫</i> ElevenLabs voice</span><span id="credential-elevenlabs" class="credential-state">Checking</span></div>
-              <div><span><i class="connection-icon">♫</i> Cartesia voice</span><span id="credential-cartesia" class="credential-state">Checking</span></div>
-              <div><span><i class="connection-icon">▧</i> Pexels stock video</span><span id="credential-pexels" class="credential-state">Checking</span></div>
-              <div><span><i class="connection-icon">▧</i> Pixabay stock video</span><span id="credential-pixabay" class="credential-state">Checking</span></div>
-              <div class="provider-row"><span><i class="connection-icon required">♫</i> Selected voice</span><span id="credential-provider" class="credential-state">Checking</span></div>
-              <div class="commons-row"><span><i class="connection-icon ready-icon">◎</i> Wikimedia Commons fallback</span><span class="credential-state ready">Available · no key</span></div>
-            </div>
-            <p class="settings-footnote">Research and paid services can have usage costs. You approve a script before rendering.</p>
-          </section>
         </div>
       </section>
+      <section class="panel jobs-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">WHAT’S HAPPENING</p>
+            <h2>Recent activity</h2>
+          </div>
+          <span id="active-job-count" class="count-pill">0 active</span>
+        </div>
+        <div id="jobs-list" class="jobs-list"><p class="empty-note">Your recent tasks will show up here.</p></div>
+      </section>
+      </div>
       <p id="toast" class="toast" role="status" aria-live="polite"></p>
     </main>
   </body>

@@ -120,13 +120,13 @@ python -m yt_tier1_engine dashboard
 ```
 
 Open the printed `127.0.0.1` address in your browser. The responsive creator
-dashboard puts story discovery, manual topic entry, the video queue, research
-and script review, recent jobs, and connection status in one workspace. It shows
-only whether credentials are configured, never their values, and explains which
-connections are optional. Research and script generation run as background jobs
-so the page remains responsive. Review the dossier and script before approval;
-approval only advances to `SCRIPT_APPROVED` and does not start rendering or
-publishing.
+dashboard separates the workflow into Discover, Research, Script, and Video
+tabs. The shield button opens connection readiness and the selected voice
+provider; it shows only whether credentials are configured, never their values.
+Research, script generation, and approved-video builds run as background jobs.
+Review the dossier and script before approval; approval only advances to
+`SCRIPT_APPROVED`. Rendering is a separate action on the Video tab, and the
+resulting local MP4 and captions can be previewed or downloaded there.
 
 The server binds only to loopback, uses same-origin checks for write requests,
 and does not enable CORS. Use `--port` to select another local port, or

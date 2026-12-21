@@ -30,10 +30,11 @@ class DashboardTests(unittest.TestCase):
             "https://example.org/story",
         )
         self.jobs = JobManager()
+        self.output_dir = Path(self.temp_dir.name) / "runs"
         state = DashboardState(
             database_path=self.database_path,
             config_path=Path("config/niche_config.yaml"),
-            output_dir=Path(self.temp_dir.name) / "runs",
+            output_dir=self.output_dir,
             jobs=self.jobs,
         )
         self.server = ThreadingHTTPServer(
@@ -85,10 +86,24 @@ class DashboardTests(unittest.TestCase):
         parsed_body = json.loads(raw_body) if "application/json" in content_type else raw_body
         return response.status, parsed_body, dict(response.headers.items())
 
+    def _request_bytes(
+        self,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, bytes, dict[str, str]]:
+        request = Request(self.base_url + path, headers=headers or {})
+        try:
+            response = urlopen(request, timeout=3)
+        except HTTPError as error:
+            response = error
+        return response.status, response.read(), dict(response.headers.items())
+
     def test_dashboard_assets_and_overview_are_served(self) -> None:
         status, page, headers = self._request("/")
         self.assertEqual(status, 200)
-        self.assertIn("From a great story to a finished video.", page)
+        self.assertIn("Find your next story.", page)
+        self.assertIn('data-step="video"', page)
         self.assertIn("Connections & tools", page)
         self.assertIn("Wikimedia Commons fallback", page)
         self.assertIn("Content-Security-Policy", headers)
@@ -97,6 +112,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("Draft with uncorroborated facts", app_script)
         self.assertIn("Gate 1 fact-check required", app_script)
+        self.assertIn("Build 1080p video", app_script)
 
         status, overview, _ = self._request("/api/overview")
         self.assertEqual(status, 200)
@@ -165,6 +181,71 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertIn("requires DISCOVERED status", response["error"])
         self.assertEqual(self.jobs.list(), [])
+
+    @patch(
+        "yt_tier1_engine.render.build_approved_video",
+        return_value={"final_video": Path("runs/1/final.mp4")},
+    )
+    def test_video_build_is_gated_and_runs_as_a_job(self, build_mock) -> None:
+        status, response, _ = self._request(
+            f"/api/videos/{self.video_id}/build",
+            method="POST",
+            payload={},
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("SCRIPT_APPROVED", response["error"])
+        self.assertEqual(self.jobs.list(), [])
+
+        transition_video(self.database_path, self.video_id, "RESEARCHED")
+        transition_video(self.database_path, self.video_id, "PACKAGED")
+        transition_video(self.database_path, self.video_id, "SCRIPT_APPROVED")
+        status, response, _ = self._request(
+            f"/api/videos/{self.video_id}/build",
+            method="POST",
+            payload={},
+        )
+        self.assertEqual(status, 202)
+        job_id = response["job"]["job_id"]
+        for _ in range(100):
+            job = self.jobs.get(job_id)
+            if job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(job["status"], "succeeded")
+        self.assertEqual(
+            job["result"]["final_video"]["path"],
+            str(Path("runs/1/final.mp4")),
+        )
+        build_mock.assert_called_once()
+
+    def test_rendered_media_is_only_served_after_render_and_supports_ranges(self) -> None:
+        status, detail, _ = self._request(f"/api/videos/{self.video_id}")
+        self.assertEqual(status, 200)
+        self.assertIsNone(detail["video_url"])
+        status, response, _ = self._request_bytes(
+            f"/media/{self.video_id}/final.mp4",
+        )
+        self.assertEqual(status, 404)
+
+        for next_status in ("RESEARCHED", "PACKAGED", "SCRIPT_APPROVED", "RENDERED"):
+            transition_video(self.database_path, self.video_id, next_status)
+        run_directory = self.output_dir / str(self.video_id)
+        run_directory.mkdir(parents=True)
+        (run_directory / "final.mp4").write_bytes(b"0123456789")
+        (run_directory / "captions.srt").write_text("caption", encoding="utf-8")
+
+        status, detail, _ = self._request(f"/api/videos/{self.video_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["video_url"], f"/media/{self.video_id}/final.mp4")
+        self.assertEqual(detail["captions_url"], f"/media/{self.video_id}/captions.srt")
+
+        status, body, headers = self._request_bytes(
+            detail["video_url"],
+            headers={"Range": "bytes=2-5"},
+        )
+        self.assertEqual(status, 206)
+        self.assertEqual(body, b"2345")
+        self.assertEqual(headers["Content-Range"], "bytes 2-5/10")
 
     @patch(
         "yt_tier1_engine.dashboard.generate_script",

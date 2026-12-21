@@ -72,17 +72,21 @@ approval, or revenue.
 - Script scenes cite dossier claim references; chart specs and description
   sources are copied from the dossier. Generated scripts remain unapproved and
   persist `fact_check_required` when any dossier evidence is uncorroborated.
-- A local Python-served dashboard supports topic submission, workflow metrics,
-  background ingest/research/draft jobs, dossier/script review, and explicit
-  `PACKAGED` -> `SCRIPT_APPROVED` human approval.
+- A local Python-served dashboard presents Discover, Research, Script, and
+  Video as sequential tabs, with a shield popover for connection readiness and
+  recent activity retained below the active stage.
+- The dashboard supports topic submission, background ingest/research/draft
+  jobs, dossier/script review, and explicit `PACKAGED` -> `SCRIPT_APPROVED`
+  human approval. The Video tab queues rendering only from `SCRIPT_APPROVED`
+  and previews or downloads local rendered MP4/captions using a contained,
+  byte-range-capable media route.
 - Script drafting accepts `--allow-uncorroborated`; dossiers with no
   corroborated facts are allowed automatically. The dashboard enables the
   override with a visible warning, and Gate 1 displays the saved fact-check flag.
 - Dashboard binds to `127.0.0.1`, exposes credential presence and selected TTS
-  provider but never key values, checks same-origin writes, and does not start
-  rendering or publishing. The responsive dashboard presents topic discovery,
-  video queue, story review, recent jobs, tool readiness, and optional key
-  status in a creator-friendly layout.
+  provider but never key values, and checks same-origin writes. It does not
+  render automatically after approval or publish/schedule videos. The
+  responsive dashboard presents one focused workflow stage at a time.
 - Scene TTS supports local Kokoro-82M, ElevenLabs, Cartesia, and silent FFmpeg
   mock audio. Kokoro is lazy-loaded from the optional `kokoro` dependency extra;
   its language and voice settings participate in audio caching. Audio files are
@@ -360,6 +364,20 @@ files.
 - Validation: `python -m pytest -q` passes 79 tests with 1 skipped;
   dashboard JavaScript syntax and `git diff --check` pass. No live Gemini calls
   were made.
+
+### 2026-12-21 — Sequential dashboard and video preview
+
+- Split the dashboard into Discover, Research, Script, and Video tabs, with
+  stage-specific queues and a shield-button connections popover.
+- Added a Video-tab build job gated on `SCRIPT_APPROVED`; approval itself still
+  does not render. Rendered MP4 and captions are previewable/downloadable from
+  the dashboard using fixed local paths and HTTP byte-range delivery.
+- Added tests for build gating, rendered media visibility, range requests, and
+  serialization of nested output paths.
+- Validation: `python -m pytest -q` passes 81 tests with 1 skipped;
+  `node --check` and `git diff --check` pass. Local dashboard HTTP/API and
+  tab/popover behavior were verified in the browser. No video build was
+  triggered; the existing video #3 is `SCRIPT_APPROVED` and has no `final.mp4`.
 
 ## Next small steps
 

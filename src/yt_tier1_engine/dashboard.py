@@ -49,7 +49,11 @@ def _serialize_result(result: Any) -> Any:
     if isinstance(result, Path):
         return {"path": str(result)}
     if hasattr(result, "__dataclass_fields__"):
-        return asdict(result)
+        return _serialize_result(asdict(result))
+    if isinstance(result, dict):
+        return {key: _serialize_result(value) for key, value in result.items()}
+    if isinstance(result, (list, tuple)):
+        return [_serialize_result(value) for value in result]
     if isinstance(result, (str, int, float, bool, list, dict)) or result is None:
         return result
     return str(result)
@@ -173,15 +177,46 @@ def _video_detail(state: DashboardState, video_id: int) -> dict[str, Any] | None
         return None
     dossier_json = get_research_dossier(state.database_path, video_id)
     script_json = get_script_package(state.database_path, video_id)
+    video_path = _rendered_media_path(state, video_id, "final.mp4")
+    captions_path = _rendered_media_path(state, video_id, "captions.srt")
     return {
         **video._asdict(),
         "dossier": None if dossier_json is None else json.loads(dossier_json),
         "script": None if script_json is None else json.loads(script_json),
+        "video_url": (
+            f"/media/{video_id}/final.mp4"
+            if video_path is not None
+            else None
+        ),
+        "captions_url": (
+            f"/media/{video_id}/captions.srt"
+            if captions_path is not None
+            else None
+        ),
         "asset_licenses": [
             license_record._asdict()
             for license_record in get_asset_licenses(state.database_path, video_id)
         ],
     }
+
+
+def _rendered_media_path(state: DashboardState, video_id: int, filename: str) -> Path | None:
+    allowed_files = {"final.mp4", "captions.srt"}
+    if filename not in allowed_files:
+        return None
+    video = get_dashboard_video(state.database_path, video_id)
+    if video is None or video.status not in {
+        "RENDERED",
+        "QA_APPROVED",
+        "UPLOADED",
+        "ANALYZED",
+    }:
+        return None
+    run_directory = (state.output_dir / str(video_id)).resolve()
+    media_path = (run_directory / filename).resolve()
+    if media_path.parent != run_directory or not media_path.is_file():
+        return None
+    return media_path
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -245,6 +280,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 self._send_json(200, {"jobs": self.state.jobs.list()})
                 return
+            media_match = re.fullmatch(r"/media/(\d+)/(final\.mp4|captions\.srt)", path)
+            if media_match:
+                media_path = _rendered_media_path(
+                    self.state,
+                    int(media_match.group(1)),
+                    media_match.group(2),
+                )
+                if media_path is None:
+                    self._send_json(404, {"error": "Rendered media not found."})
+                    return
+                self._send_media_file(media_path)
+                return
             match = re.fullmatch(r"/api/videos/(\d+)", path)
             if match:
                 detail = _video_detail(self.state, int(match.group(1)))
@@ -257,6 +304,72 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": str(error)})
             return
         self._send_json(404, {"error": "Not found."})
+
+    def _send_media_file(self, media_path: Path) -> None:
+        try:
+            size = media_path.stat().st_size
+        except OSError as error:
+            self._send_json(500, {"error": f"Unable to read rendered media: {error}"})
+            return
+        start, end = 0, size - 1
+        status = 200
+        range_header = self.headers.get("Range")
+        if range_header:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if match is None or size == 0:
+                self._send_range_error(size)
+                return
+            first, last = match.groups()
+            if not first:
+                suffix_length = int(last) if last else 0
+                if suffix_length <= 0:
+                    self._send_range_error(size)
+                    return
+                start = max(size - suffix_length, 0)
+            else:
+                start = int(first)
+                end = int(last) if last else size - 1
+            if start >= size or end < start:
+                self._send_range_error(size)
+                return
+            end = min(end, size - 1)
+            status = 206
+
+        content_type = (
+            "video/mp4"
+            if media_path.name == "final.mp4"
+            else "application/x-subrip; charset=utf-8"
+        )
+        length = max(end - start + 1, 0)
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        try:
+            with media_path.open("rb") as media_file:
+                media_file.seek(start)
+                remaining = length
+                while remaining:
+                    chunk = media_file.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except OSError as error:
+            LOGGER.error("Unable to stream rendered media %s: %s", media_path, error)
+
+    def _send_range_error(self, size: int) -> None:
+        self.send_response(416)
+        self.send_header("Content-Range", f"bytes */{size}")
+        self.send_header("Content-Length", "0")
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
 
     def _read_json(self) -> dict[str, Any]:
         if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
@@ -304,7 +417,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 api_key=os.environ.get("GEMINI_API_KEY"),
                 output_dir=self.state.output_dir,
             )
-        else:
+        elif operation == "draft":
             action = lambda: generate_script(
                 database_path=self.state.database_path,
                 video_id=video_id,
@@ -312,6 +425,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 api_key=os.environ.get("GEMINI_API_KEY"),
                 output_dir=self.state.output_dir,
                 allow_uncorroborated=True,
+            )
+        else:
+            from yt_tier1_engine.render import build_approved_video
+
+            action = lambda: build_approved_video(
+                database_path=self.state.database_path,
+                video_id=video_id,
+                output_dir=self.state.output_dir,
             )
         return self.state.jobs.submit(operation, video_id, action)
 
@@ -363,7 +484,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(202, {"job": self._submit_ingest(limit)})
                 return
 
-            match = re.fullmatch(r"/api/videos/(\d+)/(research|draft|approve-script)", path)
+            match = re.fullmatch(
+                r"/api/videos/(\d+)/(research|draft|approve-script|build)",
+                path,
+            )
             if match:
                 video_id = int(match.group(1))
                 operation = match.group(2)
@@ -383,6 +507,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                     f"{operation.capitalize()} requires "
                                     f"{expected_status} status; this video is "
                                     f"{video.status}."
+                                )
+                            },
+                        )
+                        return
+                    self._send_json(
+                        202,
+                        {"job": self._submit_video_job(operation, video_id)},
+                    )
+                    return
+                if operation == "build":
+                    if video.status != "SCRIPT_APPROVED":
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Video rendering requires SCRIPT_APPROVED status; "
+                                    f"this video is {video.status}."
                                 )
                             },
                         )

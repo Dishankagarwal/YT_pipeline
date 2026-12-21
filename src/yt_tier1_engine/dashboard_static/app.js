@@ -1,6 +1,49 @@
 "use strict";
 
-const state = { videos: [], selectedId: null, filter: "", toastTimer: null };
+const STEP_CONTENT = {
+  discover: {
+    eyebrow: "STEP 1 · DISCOVER",
+    title: "Find your next story.",
+    subtitle: "Explore technology stories or add one you already have in mind.",
+    queueEyebrow: "FRESH IDEAS",
+    queueTitle: "Stories to explore",
+    queueGuide: "Choose an idea, then continue to Research.",
+    statuses: ["DISCOVERED"],
+    empty: "No new ideas yet. Discover topics or add a story to begin.",
+  },
+  research: {
+    eyebrow: "STEP 2 · RESEARCH",
+    title: "Build the evidence.",
+    subtitle: "Research one story, then review its claims, sources, and uncertainty.",
+    queueEyebrow: "RESEARCH WORKSPACE",
+    queueTitle: "Stories to research",
+    queueGuide: "Select a discovered story to research or a dossier to review.",
+    statuses: ["DISCOVERED", "RESEARCHED"],
+    empty: "No stories are ready for research yet. Start in Discover.",
+  },
+  script: {
+    eyebrow: "STEP 3 · SCRIPT",
+    title: "Draft and review the script.",
+    subtitle: "Turn reviewed research into a script, then approve it before production.",
+    queueEyebrow: "SCRIPT WORKSPACE",
+    queueTitle: "Research-ready stories",
+    queueGuide: "Select research to draft, or a packaged script to review and approve.",
+    statuses: ["RESEARCHED", "PACKAGED"],
+    empty: "No researched stories yet. Complete the Research step first.",
+  },
+  video: {
+    eyebrow: "STEP 4 · VIDEO",
+    title: "Build and watch your video.",
+    subtitle: "Rendering is available only after you approve the script.",
+    queueEyebrow: "VIDEO WORKSPACE",
+    queueTitle: "Video pipeline",
+    queueGuide: "Select a packaged script to approve, or an approved video to build or preview.",
+    statuses: ["PACKAGED", "SCRIPT_APPROVED", "RENDERED", "QA_APPROVED", "UPLOADED", "ANALYZED"],
+    empty: "No video is ready yet. Approve a script in the Script step first.",
+  },
+};
+
+const state = { videos: [], counts: {}, selectedId: null, activeStep: "discover", toastTimer: null };
 const $ = (selector) => document.querySelector(selector);
 
 function node(tag, className, text) {
@@ -55,9 +98,12 @@ function statusClass(status) {
 function renderQueue() {
   const list = $("#queue-list");
   list.replaceChildren();
-  const visible = state.videos.filter((video) => !state.filter || video.status === state.filter);
+  const step = STEP_CONTENT[state.activeStep];
+  const visible = state.videos.filter((video) => step.statuses.includes(video.status));
+  $("#queue-count").textContent = visible.length;
+  $("#queue-stage-count").textContent = `${visible.length} ${visible.length === 1 ? "story" : "stories"}`;
   if (!visible.length) {
-    list.append(node("p", "empty-note", state.videos.length ? "No videos match this filter." : "Your queue is empty. Add a topic or discover new ones."));
+    list.append(node("p", "empty-note", step.empty));
     return;
   }
   visible.forEach((video) => {
@@ -80,6 +126,53 @@ function renderQueue() {
     button.append(foot);
     list.append(button);
   });
+}
+
+function renderStepNavigation() {
+  const counts = state.counts;
+  const stepCounts = {
+    discover: counts.DISCOVERED || 0,
+    research: (counts.DISCOVERED || 0) + (counts.RESEARCHED || 0),
+    script: (counts.RESEARCHED || 0) + (counts.PACKAGED || 0),
+    video:
+      (counts.PACKAGED || 0) +
+      (counts.SCRIPT_APPROVED || 0) +
+      (counts.RENDERED || 0) +
+      (counts.QA_APPROVED || 0) +
+      (counts.UPLOADED || 0) +
+      (counts.ANALYZED || 0),
+  };
+  document.querySelectorAll(".step-tab").forEach((tab) => {
+    const active = tab.dataset.step === state.activeStep;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    $("#step-count-" + tab.dataset.step).textContent = stepCounts[tab.dataset.step] || 0;
+  });
+  const content = STEP_CONTENT[state.activeStep];
+  $("#page-eyebrow").textContent = content.eyebrow;
+  $("#page-title").textContent = content.title;
+  $("#page-subheading").textContent = content.subtitle;
+  $("#queue-eyebrow").textContent = content.queueEyebrow;
+  $("#queue-title").firstChild.textContent = content.queueTitle + " ";
+  $("#queue-guide").replaceChildren(node("span", "guide-dot"), document.createTextNode(content.queueGuide));
+  $("#hero-banner").hidden = state.activeStep !== "discover";
+  $("#metrics").hidden = state.activeStep !== "discover";
+  $("#add-panel").hidden = state.activeStep !== "discover";
+  $("#step-content").setAttribute("aria-labelledby", `step-${state.activeStep}`);
+  renderQueue();
+}
+
+async function setActiveStep(step) {
+  if (!STEP_CONTENT[step]) return;
+  state.activeStep = step;
+  renderStepNavigation();
+  const visible = state.videos.filter((video) => STEP_CONTENT[step].statuses.includes(video.status));
+  if (!visible.some((video) => video.video_id === state.selectedId)) {
+    state.selectedId = visible[0]?.video_id ?? null;
+  }
+  renderQueue();
+  if (state.selectedId !== null) await loadDetail(state.selectedId);
+  else renderDetailEmpty();
 }
 
 function hostname(value) {
@@ -142,12 +235,23 @@ function updateCredentials(credentials) {
   $("#credential-provider").textContent =
     providerNames[credentials.tts_provider] || credentials.tts_provider || "Not selected";
   $("#credential-provider").classList.add("ready");
+  const configuredCount = [
+    "gemini",
+    "youtube",
+    "sec_user_agent",
+    "elevenlabs",
+    "cartesia",
+    "pexels",
+    "pixabay",
+  ].filter((key) => Boolean(credentials[key])).length;
+  $("#connection-count").textContent = `${configuredCount} ready`;
 }
 
 async function loadOverview() {
   try {
     const data = await request("/api/overview");
     state.videos = data.videos;
+    state.counts = data.counts;
     $("#metric-total").textContent = data.total;
     $("#metric-discovered").textContent = data.counts.DISCOVERED || 0;
     $("#metric-researched").textContent = data.counts.RESEARCHED || 0;
@@ -159,11 +263,17 @@ async function loadOverview() {
     );
     updateCredentials(data.credentials);
     renderJobs(data.jobs);
+    renderStepNavigation();
+    const visible = state.videos.filter((video) =>
+      STEP_CONTENT[state.activeStep].statuses.includes(video.status),
+    );
+    if (!visible.some((video) => video.video_id === state.selectedId)) {
+      state.selectedId = visible[0]?.video_id ?? null;
+    }
     renderQueue();
-    if (state.selectedId && state.videos.some((video) => video.video_id === state.selectedId)) {
+    if (state.selectedId !== null) {
       await loadDetail(state.selectedId);
-    } else if (state.selectedId) {
-      state.selectedId = null;
+    } else {
       renderDetailEmpty();
     }
   } catch (error) {
@@ -176,11 +286,20 @@ function renderDetailEmpty() {
   const panel = $("#detail-panel");
   panel.replaceChildren();
   const empty = node("div", "detail-empty");
+  const step = STEP_CONTENT[state.activeStep];
   empty.append(
-    node("div", "empty-icon", "↗"),
-    node("h2", "", "Select a video"),
-    node("p", "", "Choose an item from the queue to review its sources, research dossier, script, and next actions."),
+    node("div", "empty-icon", state.activeStep === "video" ? "▶" : "↗"),
+    node("p", "eyebrow", step.eyebrow),
+    node("h2", "", state.activeStep === "video" ? "Your video will appear here." : "Choose a story to continue."),
+    node("p", "", STEP_CONTENT[state.activeStep].empty),
   );
+  if (state.activeStep === "video") {
+    empty.append(navigationButton("Go to Script", "script"));
+  } else if (state.activeStep === "script") {
+    empty.append(navigationButton("Go to Research", "research"));
+  } else if (state.activeStep === "research") {
+    empty.append(navigationButton("Go to Discover", "discover"));
+  }
   panel.append(empty);
 }
 
@@ -205,45 +324,94 @@ function renderDetail(data) {
   header.append(titleBlock);
   content.append(header);
   const hasUncorroboratedEvidence = dossierHasUncorroboratedEvidence(data.dossier);
-  if (data.status === "RESEARCHED" && hasUncorroboratedEvidence) {
-    content.append(node(
-      "p",
-      "review-banner",
-      "Single-source evidence is present. Draft generation can use it, but Gate 1 will require fact-checking before approval.",
-    ));
+  if (state.activeStep === "discover") {
+    const story = section("Story idea");
+    story.append(node("p", "", "Your source is queued. Continue to Research when you are ready to build an evidence-backed dossier."));
+    story.append(navigationButton("Continue to Research", "research"));
+    content.append(story);
+  } else if (state.activeStep === "research") {
+    if (data.status === "DISCOVERED") {
+      const research = section("Research this story");
+      research.append(node("p", "", "Gather source-backed claims, a timeline, and useful data. A Gemini request is required and may be limited by your current API quota."));
+      research.append(actionButton("Start research", "research", data.video_id, "button-primary"));
+      content.append(research);
+    } else if (data.dossier) {
+      renderDossier(content, data.dossier);
+      content.append(navigationButton("Continue to Script", "script"));
+    }
+  } else if (state.activeStep === "script") {
+    if (data.status === "RESEARCHED") {
+      const draft = section("Create a script draft");
+      draft.append(node("p", "", data.dossier?.core_thesis || "Research is ready for script packaging."));
+      if (hasUncorroboratedEvidence) {
+        draft.append(node("p", "review-banner", "Single-source evidence detected. Drafting may use it; fact-checking will be required at Gate 1."));
+      }
+      draft.append(actionButton(
+        hasUncorroboratedEvidence ? "Draft with uncorroborated facts" : "Generate script package",
+        "draft",
+        data.video_id,
+        "button-primary",
+      ));
+      content.append(draft);
+    } else if (data.status === "PACKAGED" && data.script) {
+      if (data.script.fact_check_required) {
+        content.append(node("p", "review-banner", "Gate 1 fact-check required: verify uncorroborated claims and chart data before approving."));
+      } else {
+        content.append(node("p", "review-banner", "Human review required: check factual claims, citations, narration, and visual direction before approving."));
+      }
+      renderScript(content, data.script);
+      content.append(actionButton("Approve script", "approve-script", data.video_id, "button-warning"));
+    }
+  } else if (state.activeStep === "video") {
+    renderVideoStage(content, data);
   }
-  if (data.status === "PACKAGED") {
-    const warning = data.script?.fact_check_required
-      ? "Gate 1 fact-check required: verify uncorroborated claims and chart data before approving."
-      : "Human review required: check factual claims, citations, narration, and visual direction before approving.";
-    content.append(node("p", "review-banner", warning));
+  panel.append(content);
+}
+
+function navigationButton(label, step) {
+  const button = node("button", "button button-secondary", label);
+  button.type = "button";
+  button.addEventListener("click", () => setActiveStep(step));
+  return button;
+}
+
+function renderVideoStage(content, data) {
+  const videoSection = section("Video output");
+  if (data.video_url) {
+    const video = node("video", "video-player");
+    video.controls = true;
+    video.preload = "metadata";
+    video.playsInline = true;
+    video.src = data.video_url;
+    videoSection.append(video);
+    const links = node("div", "detail-actions");
+    links.append(mediaLink(data.video_url, "Download MP4"));
+    if (data.captions_url) links.append(mediaLink(data.captions_url, "Download captions"));
+    videoSection.append(links);
+    videoSection.append(node("p", "panel-intro", "Your rendered video is stored locally. Review it and its captions before any publishing step."));
+  } else if (data.status === "SCRIPT_APPROVED") {
+    videoSection.append(node("p", "", "The approved script is ready for 1080p rendering. This step may use configured voice services and requires FFmpeg."));
+    videoSection.append(actionButton("Build 1080p video", "build", data.video_id, "button-primary"));
+  } else if (data.status === "PACKAGED") {
+    videoSection.append(node("p", "", "Review and approve this script before rendering. Rendering remains blocked until you pass Gate 1."));
+    videoSection.append(navigationButton("Review script", "script"));
+  } else if (["RENDERED", "QA_APPROVED", "UPLOADED", "ANALYZED"].includes(data.status)) {
+    videoSection.append(node("p", "review-banner", "This video is marked rendered, but its MP4 is missing from the configured output folder. Check the recent build activity and local run files."));
+  } else {
+    videoSection.append(node("p", "", "Finish the Research and Script steps first. Video rendering unlocks after script approval."));
+    videoSection.append(navigationButton(data.status === "DISCOVERED" ? "Go to Research" : "Go to Script", data.status === "DISCOVERED" ? "research" : "script"));
   }
-  const actions = node("div", "detail-actions");
-  if (data.status === "DISCOVERED") {
-    actions.append(actionButton("Research this topic", "research", data.video_id, "button-primary"));
-  }
-  if (data.status === "RESEARCHED") {
-    const label = hasUncorroboratedEvidence
-      ? "Draft with uncorroborated facts"
-      : "Generate script package";
-    actions.append(actionButton(label, "draft", data.video_id, "button-primary"));
-  }
-  if (data.status === "PACKAGED") {
-    actions.append(actionButton("Approve script", "approve-script", data.video_id, "button-warning"));
-  }
-  content.append(actions);
-  if (data.dossier) renderDossier(content, data.dossier);
-  if (data.script) renderScript(content, data.script);
+  content.append(videoSection);
   if (Array.isArray(data.asset_licenses) && data.asset_licenses.length) {
     renderAssetLicenses(content, data.asset_licenses);
   }
-  if (!data.dossier && !data.script) {
-    const section = node("section", "detail-section");
-    section.append(node("h3", "", "No research or script package yet"));
-    section.append(node("p", "", "Run the next workflow action when ready. Live Gemini actions require configured credentials and available API quota."));
-    content.append(section);
-  }
-  panel.append(content);
+}
+
+function mediaLink(url, label) {
+  const link = node("a", "button button-secondary", label);
+  link.href = url;
+  link.download = "";
+  return link;
 }
 
 function dossierHasUncorroboratedEvidence(dossier) {
@@ -268,12 +436,17 @@ function actionButton(label, action, videoId, className) {
         body: JSON.stringify({}),
       });
       if (response.job) {
-        showToast(`${action === "draft" ? "Script generation" : "Research"} queued.`);
+        const jobLabels = { research: "Research", draft: "Script generation", build: "Video build" };
+        showToast(`${jobLabels[action] || "Task"} queued.`);
       } else {
+        state.selectedId = videoId;
+        if (action === "approve-script") {
+          state.activeStep = "video";
+          renderStepNavigation();
+        }
         showToast("Script approved. Rendering has not started.");
       }
       await loadOverview();
-      await loadDetail(videoId);
     } catch (error) {
       showToast(error.message, true);
       button.disabled = false;
@@ -288,41 +461,52 @@ function section(title) {
   return element;
 }
 
+function disclosure(title) {
+  const element = node("details", "detail-disclosure");
+  element.append(node("summary", "subsection-title", title));
+  return element;
+}
+
 function renderDossier(content, dossier) {
   const research = section("Research dossier");
   research.append(node("p", "", dossier.core_thesis || "No core thesis recorded."));
   if (Array.isArray(dossier.claims) && dossier.claims.length) {
-    research.append(node("h4", "subsection-title", `Evidence claims · ${dossier.claims.length}`));
-    dossier.claims.forEach((claim) => research.append(renderClaim(claim)));
+    const claims = disclosure(`Evidence claims · ${dossier.claims.length}`);
+    dossier.claims.forEach((claim) => claims.append(renderClaim(claim)));
+    research.append(claims);
   }
   if (Array.isArray(dossier.timeline) && dossier.timeline.length) {
-    research.append(node("h4", "subsection-title", `Timeline · ${dossier.timeline.length}`));
+    const timeline = disclosure(`Timeline · ${dossier.timeline.length}`);
     dossier.timeline.forEach((claim) => {
       const card = renderClaim(claim);
       if (claim.date) card.prepend(node("div", "scene-header", claim.date));
-      research.append(card);
+      timeline.append(card);
     });
+    research.append(timeline);
   }
   if (Array.isArray(dossier.counter_arguments) && dossier.counter_arguments.length) {
-    research.append(node("h4", "subsection-title", "Counter-arguments"));
-    dossier.counter_arguments.forEach((claim) => research.append(renderClaim(claim)));
+    const counterArguments = disclosure(`Counter-arguments · ${dossier.counter_arguments.length}`);
+    dossier.counter_arguments.forEach((claim) => counterArguments.append(renderClaim(claim)));
+    research.append(counterArguments);
   }
   if (Array.isArray(dossier.chart_datasets) && dossier.chart_datasets.length) {
-    research.append(node("h4", "subsection-title", "Sourced datasets"));
+    const datasets = disclosure(`Sourced datasets · ${dossier.chart_datasets.length}`);
     dossier.chart_datasets.forEach((dataset) => {
       const card = node("article", "claim-card");
       card.append(node("p", "claim-text", `${dataset.title} · ${dataset.chart_type} · ${dataset.unit}`));
       (dataset.points || []).forEach((point) => card.append(renderClaim(point)));
-      research.append(card);
+      datasets.append(card);
     });
+    research.append(datasets);
   }
   if (Array.isArray(dossier.source_urls) && dossier.source_urls.length) {
-    research.append(node("h4", "subsection-title", "Grounding sources"));
+    const sources = disclosure(`Grounding sources · ${dossier.source_urls.length}`);
     dossier.source_urls.forEach((url) => {
       const line = node("p");
       line.append(safeLink(url));
-      research.append(line);
+      sources.append(line);
     });
+    research.append(sources);
   }
   content.append(research);
 }
@@ -353,29 +537,32 @@ function renderScript(content, script) {
     packageSection.append(node("p", "", script.hook_30s_text));
   }
   if (Array.isArray(script.title_variants)) {
-    packageSection.append(node("h4", "subsection-title", "Title options"));
-    script.title_variants.forEach((title) => packageSection.append(node("p", "claim-text", title)));
+    const titles = disclosure(`Title options · ${script.title_variants.length}`);
+    script.title_variants.forEach((title) => titles.append(node("p", "claim-text", title)));
+    packageSection.append(titles);
   }
   if (Array.isArray(script.thumbnail_concepts)) {
-    packageSection.append(node("h4", "subsection-title", "Thumbnail concepts"));
+    const concepts = disclosure(`Thumbnail concepts · ${script.thumbnail_concepts.length}`);
     script.thumbnail_concepts.forEach((concept) => {
       const card = node("article", "concept-card");
       card.append(node("p", "claim-text", concept.visual_concept || ""));
       card.append(node("p", "scene-visual", concept.text_overlay || ""));
       if (concept.fact_ref) card.append(node("span", "mono", `Fact: ${concept.fact_ref}`));
-      packageSection.append(card);
+      concepts.append(card);
     });
+    packageSection.append(concepts);
   }
   if (script.description) {
     packageSection.append(node("h4", "subsection-title", "Description"));
     packageSection.append(node("p", "", script.description));
   }
   if (Array.isArray(script.review_flags) && script.review_flags.length) {
-    packageSection.append(node("h4", "subsection-title", "Review flags"));
-    script.review_flags.forEach((flag) => packageSection.append(node("p", "review-banner", flag)));
+    const flags = disclosure(`Review flags · ${script.review_flags.length}`);
+    script.review_flags.forEach((flag) => flags.append(node("p", "review-banner", flag)));
+    packageSection.append(flags);
   }
   if (Array.isArray(script.scenes)) {
-    packageSection.append(node("h4", "subsection-title", `Scenes · ${script.scenes.length}`));
+    const scenes = disclosure(`Scenes · ${script.scenes.length}`);
     script.scenes.forEach((scene) => {
       const card = node("article", "scene-card");
       const top = node("div", "scene-header");
@@ -387,8 +574,9 @@ function renderScript(content, script) {
       const sources = node("div", "scene-sources");
       (scene.source_urls || []).forEach((url) => sources.append(safeLink(url, hostname(url))));
       card.append(sources);
-      packageSection.append(card);
+      scenes.append(card);
     });
+    packageSection.append(scenes);
   }
   if (script.human_review_required) {
     packageSection.append(node("p", "review-banner", "This package is a draft. Human approval is required; approving here does not start rendering or publishing."));
@@ -433,9 +621,31 @@ async function selectVideo(videoId) {
 }
 
 $("#refresh-button").addEventListener("click", loadOverview);
-$("#status-filter").addEventListener("change", (event) => {
-  state.filter = event.target.value;
-  renderQueue();
+document.querySelectorAll(".step-tab").forEach((tab) => {
+  tab.addEventListener("click", () => setActiveStep(tab.dataset.step));
+});
+
+const connectionsToggle = $("#connections-toggle");
+const connectionsPopover = $("#connections-popover");
+const connectionsClose = $("#connections-close");
+function setConnectionsOpen(open) {
+  connectionsPopover.hidden = !open;
+  connectionsToggle.setAttribute("aria-expanded", String(open));
+}
+connectionsToggle.addEventListener("click", () => {
+  setConnectionsOpen(connectionsPopover.hidden);
+});
+connectionsClose.addEventListener("click", () => setConnectionsOpen(false));
+document.addEventListener("pointerdown", (event) => {
+  if (!connectionsPopover.hidden && !event.target.closest(".connections-wrap")) {
+    setConnectionsOpen(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !connectionsPopover.hidden) {
+    setConnectionsOpen(false);
+    connectionsToggle.focus();
+  }
 });
 
 $("#ingest-button").addEventListener("click", async (event) => {
