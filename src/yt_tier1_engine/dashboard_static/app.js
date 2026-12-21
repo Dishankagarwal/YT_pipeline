@@ -125,11 +125,23 @@ function updateCredentials(credentials) {
   ].forEach(([key, id]) => {
     const element = document.getElementById(id);
     const ready = Boolean(credentials[key]);
-    element.textContent = ready ? "Configured" : "Not set";
+    element.textContent = ready
+      ? "Connected"
+      : key === "gemini"
+        ? "Needed for research"
+        : "Optional";
     element.classList.toggle("ready", ready);
-    element.classList.toggle("missing", !ready);
+    element.classList.toggle("missing", !ready && key === "gemini");
   });
-  $("#credential-provider").textContent = credentials.tts_provider || "mock";
+  const providerNames = {
+    mock: "Silent test audio",
+    kokoro: "Kokoro · local voice",
+    elevenlabs: "ElevenLabs",
+    cartesia: "Cartesia",
+  };
+  $("#credential-provider").textContent =
+    providerNames[credentials.tts_provider] || credentials.tts_provider || "Not selected";
+  $("#credential-provider").classList.add("ready");
 }
 
 async function loadOverview() {
@@ -140,7 +152,11 @@ async function loadOverview() {
     $("#metric-discovered").textContent = data.counts.DISCOVERED || 0;
     $("#metric-researched").textContent = data.counts.RESEARCHED || 0;
     $("#metric-review").textContent = (data.counts.NEEDS_REVIEW || 0) + (data.counts.FAILED || 0);
-    $("#updated-at").textContent = `UPDATED ${new Date().toLocaleTimeString()}`;
+    $("#queue-count").textContent = data.total;
+    $("#updated-at").replaceChildren(
+      node("span", "status-dot"),
+      document.createTextNode(`Updated ${new Date().toLocaleTimeString()}`),
+    );
     updateCredentials(data.credentials);
     renderJobs(data.jobs);
     renderQueue();

@@ -108,13 +108,14 @@ before any future rendering workflow. This command does not start TTS or renderi
 python -m yt_tier1_engine dashboard
 ```
 
-Open the printed `127.0.0.1` address in your browser. The dashboard shows pipeline
-counts, credentials as configured/not configured (never their values), queued
-and completed local jobs, and topic details. Add a source manually or run
-automated discovery, review grounded dossiers and script packages, and approve a
-packaged script after human review. Research and script generation run as
-background jobs so the page remains responsive. Approval only advances the
-workflow to `SCRIPT_APPROVED`; it does not start rendering or publishing.
+Open the printed `127.0.0.1` address in your browser. The responsive creator
+dashboard puts story discovery, manual topic entry, the video queue, research
+and script review, recent jobs, and connection status in one workspace. It shows
+only whether credentials are configured, never their values, and explains which
+connections are optional. Research and script generation run as background jobs
+so the page remains responsive. Review the dossier and script before approval;
+approval only advances to `SCRIPT_APPROVED` and does not start rendering or
+publishing.
 
 The server binds only to loopback, uses same-origin checks for write requests,
 and does not enable CORS. Use `--port` to select another local port, or
@@ -125,7 +126,11 @@ choose local data paths.
 
 Install FFmpeg and ffprobe on `PATH` with H.264 (`libx264`) and MP3 (`libmp3lame`)
 support. Python dependencies include Matplotlib and Pillow for generated visuals.
-Stock scenes require a free Pexels or Pixabay API key. Configure `.env` as needed:
+Pexels/Pixabay keys are optional: the builder first tries configured stock video
+providers, then searches Wikimedia Commons for eligible landscape photos with
+commercially usable attribution licenses. If neither source yields a suitable
+asset, it generates a styled evidence card and continues. Review recorded
+attribution and license terms before publishing. Configure `.env` as needed:
 
 ```text
 TTS_PROVIDER=kokoro
@@ -185,13 +190,12 @@ python -m yt_tier1_engine build --video-id 1 --whisper-captions
 ```
 
 The first faster-whisper run may download a model. Stock clips are selected at
-landscape 1080p or higher; their source, provider license, attribution, and
-platform commercial-use status are recorded in SQLite `asset_licenses`.
-`commercial_ok` reflects the provider's general license only—review restrictions
-and any model/property rights before publishing. The video advances to
-`RENDERED` only after the MP4 streams, captions, and all thumbnails pass
-verification. A missing stock API key or unsuitable clip is an explicit build
-error; rendering does not silently substitute unrelated media.
+landscape 1080p or higher; photos from Wikimedia Commons must be landscape and
+at least 1280 pixels wide. Source, license, attribution, and commercial-use
+status are recorded in SQLite `asset_licenses`. `commercial_ok` reflects the
+identified license only—review the source and license conditions before
+publishing. The video advances to `RENDERED` only after the MP4 streams,
+captions, and all thumbnails pass verification.
 
 ## Initial development order
 

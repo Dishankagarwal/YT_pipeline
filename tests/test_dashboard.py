@@ -88,7 +88,9 @@ class DashboardTests(unittest.TestCase):
     def test_dashboard_assets_and_overview_are_served(self) -> None:
         status, page, headers = self._request("/")
         self.assertEqual(status, 200)
-        self.assertIn("Production dashboard", page)
+        self.assertIn("From a great story to a finished video.", page)
+        self.assertIn("Connections & tools", page)
+        self.assertIn("Wikimedia Commons fallback", page)
         self.assertIn("Content-Security-Policy", headers)
 
         status, overview, _ = self._request("/api/overview")

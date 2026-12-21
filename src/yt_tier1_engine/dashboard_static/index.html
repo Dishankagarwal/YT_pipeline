@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#111827">
+    <meta name="theme-color" content="#101714">
     <title>YT Tier-1 Studio</title>
     <link rel="stylesheet" href="/styles.css">
     <script src="/app.js" defer></script>
@@ -11,108 +11,162 @@
   <body>
     <header class="topbar">
       <a class="brand" href="/" aria-label="YT Tier-1 Studio home">
-        <span class="brand-mark">Y</span>
-        <span>YT Tier-1 <span class="muted">STUDIO</span></span>
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span class="brand-name">story<span>foundry</span></span>
       </a>
       <div class="topbar-right">
-        <span class="local-badge"><span class="status-dot"></span>LOCAL WORKSPACE</span>
-        <button id="refresh-button" class="button button-quiet" type="button">Refresh</button>
+        <span class="local-badge"><span class="status-dot"></span>PRIVATE LOCAL WORKSPACE</span>
+        <button id="refresh-button" class="button button-quiet" type="button">
+          <span aria-hidden="true">↻</span> Refresh
+        </button>
       </div>
     </header>
 
     <main class="page">
       <section class="page-heading">
         <div>
-          <p class="eyebrow">CHANNEL OPERATIONS</p>
-          <h1>Production dashboard</h1>
-          <p class="subheading">Discover, research, draft, and review each video in one place.</p>
+          <p class="eyebrow">YOUR CREATOR WORKSPACE</p>
+          <h1>From a great story to a finished video.</h1>
+          <p class="subheading">Find a story, build it with evidence, and review every step before it goes anywhere.</p>
         </div>
-        <div id="updated-at" class="updated-label">Loading workspace…</div>
+        <div id="updated-at" class="updated-label"><span class="status-dot"></span> Connecting to your workspace…</div>
       </section>
 
-      <section class="metrics" aria-label="Pipeline overview">
-        <article class="metric-card"><span class="metric-label">All videos</span><strong id="metric-total">—</strong><span class="metric-note">in your local queue</span></article>
-        <article class="metric-card"><span class="metric-label">Discovered</span><strong id="metric-discovered">—</strong><span class="metric-note">ready for research</span></article>
-        <article class="metric-card"><span class="metric-label">Researched</span><strong id="metric-researched">—</strong><span class="metric-note">ready for a script</span></article>
-        <article class="metric-card"><span class="metric-label">Needs review</span><strong id="metric-review">—</strong><span class="metric-note">human attention</span></article>
+      <section class="hero-banner" aria-label="Start creating">
+        <div class="hero-copy">
+          <span class="hero-kicker"><span aria-hidden="true">✦</span> YOUR NEXT VIDEO STARTS HERE</span>
+          <h2>Curiosity, meet your next case study.</h2>
+          <p>Discover fresh technology stories, or add one you already have in mind.</p>
+        </div>
+        <div class="hero-action">
+          <label class="sr-only" for="ingest-limit">Number of topics to discover</label>
+          <select id="ingest-limit" class="input hero-select">
+            <option value="5">Find 5 topics</option>
+            <option value="10" selected>Find 10 topics</option>
+            <option value="20">Find 20 topics</option>
+            <option value="25">Find 25 topics</option>
+          </select>
+          <button id="ingest-button" class="button button-primary" type="button">
+            Discover topics <span aria-hidden="true">↗</span>
+          </button>
+        </div>
+        <div class="hero-decoration" aria-hidden="true"><span></span><span></span><span></span></div>
+      </section>
+
+      <section class="metrics" aria-label="Your pipeline at a glance">
+        <article class="metric-card metric-total">
+          <span class="metric-icon" aria-hidden="true">▤</span>
+          <div><span class="metric-label">In your pipeline</span><strong id="metric-total">—</strong></div>
+          <span class="metric-note">video ideas & stories</span>
+        </article>
+        <article class="metric-card metric-discovered">
+          <span class="metric-icon" aria-hidden="true">⌕</span>
+          <div><span class="metric-label">Ready to research</span><strong id="metric-discovered">—</strong></div>
+          <span class="metric-note">discovered stories</span>
+        </article>
+        <article class="metric-card metric-researched">
+          <span class="metric-icon" aria-hidden="true">◈</span>
+          <div><span class="metric-label">Ready for a script</span><strong id="metric-researched">—</strong></div>
+          <span class="metric-note">research complete</span>
+        </article>
+        <article class="metric-card metric-review">
+          <span class="metric-icon" aria-hidden="true">✓</span>
+          <div><span class="metric-label">Needs your attention</span><strong id="metric-review">—</strong></div>
+          <span class="metric-note">review or resolve</span>
+        </article>
       </section>
 
       <section class="workspace-grid">
         <aside class="left-column">
-          <section class="panel source-panel">
-            <div class="panel-heading">
-              <div><p class="eyebrow">WORKFLOW</p><h2>Start a task</h2></div>
-            </div>
-            <button id="ingest-button" class="button button-primary full-width" type="button">Discover new topics</button>
-            <label class="field-label" for="ingest-limit">Topics to collect</label>
-            <select id="ingest-limit" class="input">
-              <option value="5">5 topics</option>
-              <option value="10" selected>10 topics</option>
-              <option value="20">20 topics</option>
-              <option value="25">25 topics</option>
-            </select>
-            <div class="credential-list" aria-label="Configured credentials">
-              <div><span>Gemini</span><span id="credential-gemini" class="credential-state">Checking</span></div>
-              <div><span>YouTube API</span><span id="credential-youtube" class="credential-state">Checking</span></div>
-              <div><span>SEC user agent</span><span id="credential-sec" class="credential-state">Checking</span></div>
-              <div><span>ElevenLabs key</span><span id="credential-elevenlabs" class="credential-state">Checking</span></div>
-              <div><span>Cartesia key</span><span id="credential-cartesia" class="credential-state">Checking</span></div>
-              <div><span>Pexels key</span><span id="credential-pexels" class="credential-state">Checking</span></div>
-              <div><span>Pixabay key</span><span id="credential-pixabay" class="credential-state">Checking</span></div>
-              <div><span>TTS provider</span><span id="credential-provider" class="credential-state">Checking</span></div>
-            </div>
-          </section>
-
           <section class="panel add-panel">
             <div class="panel-heading">
-              <div><p class="eyebrow">MANUAL INPUT</p><h2>Add a topic</h2></div>
+              <div>
+                <p class="eyebrow">GOT A STORY?</p>
+                <h2>Add it to your ideas</h2>
+              </div>
+              <span class="heading-icon" aria-hidden="true">＋</span>
             </div>
+            <p class="panel-intro">Start with a link. You can add context to help guide the research.</p>
             <form id="topic-form">
-              <label class="field-label" for="topic-title">Working title</label>
-              <input id="topic-title" class="input" name="title" maxlength="250" required placeholder="What should we investigate?">
-              <label class="field-label" for="topic-url">Source URL</label>
+              <label class="field-label" for="topic-title">Story title</label>
+              <input id="topic-title" class="input" name="title" maxlength="250" required placeholder="e.g. The bet that changed chipmaking">
+              <label class="field-label" for="topic-url">A source link</label>
               <input id="topic-url" class="input" name="url" type="url" required placeholder="https://…">
-              <label class="field-label" for="topic-summary">Context <span class="muted">(optional)</span></label>
-              <textarea id="topic-summary" class="input textarea" name="summary" maxlength="5000" rows="3" placeholder="Why is this worth covering?"></textarea>
-              <label class="field-label" for="topic-horizon">Content horizon</label>
+              <label class="field-label" for="topic-summary">What caught your eye? <span class="muted">Optional</span></label>
+              <textarea id="topic-summary" class="input textarea" name="summary" maxlength="5000" rows="3" placeholder="A detail, question, or angle to investigate"></textarea>
+              <label class="field-label" for="topic-horizon">Story timing</label>
               <select id="topic-horizon" class="input" name="content_horizon">
-                <option value="evergreen">Evergreen</option>
-                <option value="trending">Trending</option>
+                <option value="evergreen">Evergreen · useful over time</option>
+                <option value="trending">Trending · timely coverage</option>
               </select>
-              <button class="button button-secondary full-width" type="submit">Add to discovered queue</button>
+              <button class="button button-secondary full-width" type="submit">Add story to my queue <span aria-hidden="true">→</span></button>
             </form>
+          </section>
+
+          <section class="panel queue-panel">
+            <div class="panel-heading queue-heading">
+              <div>
+                <p class="eyebrow">YOUR STORY IDEAS</p>
+                <h2>Video queue <span id="queue-count" class="heading-count">0</span></h2>
+              </div>
+              <label class="sr-only" for="status-filter">Filter video queue</label>
+              <select id="status-filter" class="input filter-select">
+                <option value="">All stages</option>
+                <option>DISCOVERED</option><option>RESEARCHED</option><option>PACKAGED</option>
+                <option>SCRIPT_APPROVED</option><option>RENDERED</option><option>QA_APPROVED</option>
+                <option>UPLOADED</option><option>ANALYZED</option><option>NEEDS_REVIEW</option>
+                <option>FAILED</option><option>REJECTED</option>
+              </select>
+            </div>
+            <div class="queue-guide"><span class="guide-dot"></span> Select a story to see its research, script, and next step.</div>
+            <div id="queue-list" class="queue-list"><p class="empty-note">Loading your stories…</p></div>
+          </section>
+        </aside>
+
+        <div class="right-column">
+          <section id="detail-panel" class="panel detail-panel">
+            <div class="detail-empty">
+              <div class="empty-illustration" aria-hidden="true"><span>✦</span><i></i></div>
+              <p class="eyebrow">YOUR STORY WORKBENCH</p>
+              <h2>Pick an idea. Let’s make it a story.</h2>
+              <p>Choose something from your queue to review its sources, evidence, and script—or discover something new.</p>
+            </div>
           </section>
 
           <section class="panel jobs-panel">
             <div class="panel-heading">
-              <div><p class="eyebrow">ACTIVITY</p><h2>Recent tasks</h2></div>
+              <div>
+                <p class="eyebrow">WHAT’S HAPPENING</p>
+                <h2>Recent activity</h2>
+              </div>
               <span id="active-job-count" class="count-pill">0 active</span>
             </div>
-            <div id="jobs-list" class="jobs-list"><p class="empty-note">No tasks yet.</p></div>
+            <div id="jobs-list" class="jobs-list"><p class="empty-note">Your recent tasks will show up here.</p></div>
           </section>
-        </aside>
 
-        <section class="panel queue-panel">
-          <div class="panel-heading queue-heading">
-            <div><p class="eyebrow">CONTENT PIPELINE</p><h2>Video queue</h2></div>
-            <select id="status-filter" class="input filter-select" aria-label="Filter videos by status">
-              <option value="">All statuses</option>
-              <option>DISCOVERED</option><option>RESEARCHED</option><option>PACKAGED</option>
-              <option>SCRIPT_APPROVED</option><option>RENDERED</option><option>QA_APPROVED</option>
-              <option>UPLOADED</option><option>ANALYZED</option><option>NEEDS_REVIEW</option>
-              <option>FAILED</option><option>REJECTED</option>
-            </select>
-          </div>
-          <div id="queue-list" class="queue-list"><p class="empty-note">Loading videos…</p></div>
-        </section>
-
-        <section id="detail-panel" class="panel detail-panel">
-          <div class="detail-empty">
-            <div class="empty-icon">↗</div>
-            <h2>Select a video</h2>
-            <p>Choose an item from the queue to review its sources, research dossier, script, and next actions.</p>
-          </div>
-        </section>
+          <section class="panel settings-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">WORKSPACE CHECK</p>
+                <h2>Connections & tools</h2>
+              </div>
+              <span class="private-note"><span class="status-dot"></span> Keys stay on this device</span>
+            </div>
+            <p class="panel-intro">Only setup status is shown here—never your secret key values.</p>
+            <div class="credential-list" aria-label="Configured credentials">
+              <div><span><i class="connection-icon required">✦</i> Gemini research</span><span id="credential-gemini" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">↗</i> YouTube topic discovery</span><span id="credential-youtube" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">§</i> SEC filings feed</span><span id="credential-sec" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">♫</i> ElevenLabs voice</span><span id="credential-elevenlabs" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">♫</i> Cartesia voice</span><span id="credential-cartesia" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">▧</i> Pexels stock video</span><span id="credential-pexels" class="credential-state">Checking</span></div>
+              <div><span><i class="connection-icon">▧</i> Pixabay stock video</span><span id="credential-pixabay" class="credential-state">Checking</span></div>
+              <div class="provider-row"><span><i class="connection-icon required">♫</i> Selected voice</span><span id="credential-provider" class="credential-state">Checking</span></div>
+              <div class="commons-row"><span><i class="connection-icon ready-icon">◎</i> Wikimedia Commons fallback</span><span class="credential-state ready">Available · no key</span></div>
+            </div>
+            <p class="settings-footnote">Research and paid services can have usage costs. You approve a script before rendering.</p>
+          </section>
+        </div>
       </section>
       <p id="toast" class="toast" role="status" aria-live="polite"></p>
     </main>

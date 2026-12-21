@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import logging
 import os
+import re
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from yt_tier1_engine.db import get_asset_licenses, record_asset_license
 
 PEXELS_API_URL = "https://api.pexels.com/videos/search"
 PIXABAY_API_URL = "https://pixabay.com/api/videos/"
+WIKIMEDIA_API_URL = "https://commons.wikimedia.org/w/api.php"
 PEXELS_LICENSE_URL = "https://www.pexels.com/license/"
 PIXABAY_LICENSE_URL = "https://pixabay.com/service/license-summary/"
 RIGHTS_NOTE = (
@@ -25,12 +30,18 @@ RIGHTS_NOTE = (
     "identifiable-person, trademark, property, and intended-use rights before "
     "publishing."
 )
-_USER_AGENT = "YT-Tier1-Engine/0.1 (local media assembly)"
+_USER_AGENT = (
+    "YT-Tier1-Engine/0.1 (local media assembly; "
+    "https://github.com/Dishankagarwal/YT_pipeline)"
+)
+_LOGGER = logging.getLogger(__name__)
 _ALLOWED_MEDIA_HOSTS = {
     "pexels": {"videos.pexels.com"},
     "pixabay": {"cdn.pixabay.com"},
+    "wikimedia_commons": {"upload.wikimedia.org"},
 }
 _MAX_STOCK_DOWNLOAD_BYTES = 500 * 1024 * 1024
+_MAX_COMMONS_IMAGE_BYTES = 40 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -43,6 +54,17 @@ class SceneVisual:
 @dataclass(frozen=True)
 class StockCandidate:
     provider: str
+    media_url: str
+    source_url: str
+    license_name: str
+    license_url: str
+    attribution: str
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
+class CommonsCandidate:
     media_url: str
     source_url: str
     license_name: str
@@ -69,10 +91,10 @@ def _http_json(url: str, headers: dict[str, str] | None = None) -> dict[str, Any
     except HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")[:500]
         raise RuntimeError(
-            f"Stock media API returned HTTP {error.code}: {detail or error.reason}"
+            f"Media search API returned HTTP {error.code}: {detail or error.reason}"
         ) from error
     except (URLError, json.JSONDecodeError) as error:
-        raise RuntimeError(f"Unable to read stock media search response: {error}") from error
+        raise RuntimeError(f"Unable to read media search response: {error}") from error
     if not isinstance(data, dict):
         raise RuntimeError("Stock media API returned an unexpected response.")
     return data
@@ -164,6 +186,90 @@ def _pixabay_candidates(data: dict[str, Any]) -> list[StockCandidate]:
     return candidates
 
 
+def _metadata_text(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("value", "")
+    text = re.sub(r"<[^>]*>", " ", str(value or ""))
+    return " ".join(html.unescape(text).split())
+
+
+def _allowed_commons_license(name: str) -> bool:
+    normalized = name.casefold().strip()
+    return (
+        normalized.startswith("public domain")
+        or re.match(r"^cc0(?:\s|$)", normalized) is not None
+        or re.match(r"^cc by-sa(?:\s+\d|$)", normalized) is not None
+        or re.match(r"^cc by(?:\s+\d|$)", normalized) is not None
+    )
+
+
+def _commons_candidates(data: dict[str, Any]) -> list[CommonsCandidate]:
+    query = data.get("query")
+    pages = query.get("pages", {}) if isinstance(query, dict) else {}
+    page_values = (
+        pages.values()
+        if isinstance(pages, dict)
+        else pages
+        if isinstance(pages, list)
+        else []
+    )
+    candidates: list[CommonsCandidate] = []
+    for page in page_values:
+        if not isinstance(page, dict):
+            continue
+        imageinfo = page.get("imageinfo")
+        if not isinstance(imageinfo, list) or not imageinfo:
+            continue
+        info = imageinfo[0]
+        if not isinstance(info, dict):
+            continue
+        try:
+            width, height = int(info.get("width", 0)), int(info.get("height", 0))
+        except (TypeError, ValueError):
+            continue
+        if width < 1280 or width <= height:
+            continue
+        metadata = info.get("extmetadata")
+        if not isinstance(metadata, dict):
+            continue
+        license_name = _metadata_text(metadata.get("LicenseShortName"))
+        license_url = _metadata_text(metadata.get("LicenseUrl"))
+        if not _allowed_commons_license(license_name) or not license_url:
+            continue
+        media_url = str(info.get("thumburl") or info.get("url") or "")
+        title = _metadata_text(page.get("title")) or "Wikimedia Commons image"
+        source_url = str(page.get("canonicalurl") or "")
+        if not source_url and title != "Wikimedia Commons image":
+            source_url = (
+                "https://commons.wikimedia.org/wiki/"
+                + quote(title.replace(" ", "_"), safe="()_,")
+            )
+        artist = (
+            _metadata_text(metadata.get("Artist"))
+            or _metadata_text(metadata.get("Credit"))
+            or "Unknown contributor"
+        )
+        attribution_detail = _metadata_text(metadata.get("Attribution"))
+        if not media_url or not source_url:
+            continue
+        candidates.append(
+            CommonsCandidate(
+                media_url=media_url,
+                source_url=source_url,
+                license_name=license_name,
+                license_url=license_url,
+                attribution="; ".join(
+                    value
+                    for value in (title, artist, attribution_detail, license_name)
+                    if value
+                ),
+                width=width,
+                height=height,
+            )
+        )
+    return candidates
+
+
 def _safe_media_url(provider: str, media_url: str) -> None:
     parsed = urlsplit(media_url)
     if (
@@ -220,6 +326,84 @@ def _is_valid_mp4(path: Path) -> bool:
     except OSError:
         return False
     return len(header) >= 8 and header[4:8] == b"ftyp"
+
+
+def _is_valid_image(path: Path) -> bool:
+    try:
+        with Image.open(path) as image:
+            image.verify()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _download_commons_image(candidate: CommonsCandidate, destination: Path) -> None:
+    _safe_media_url("wikimedia_commons", candidate.media_url)
+    request = Request(
+        candidate.media_url,
+        headers={"User-Agent": _USER_AGENT, "Accept": "image/*"},
+    )
+    temporary = destination.with_name(destination.stem + ".tmp.png")
+    complete = False
+    try:
+        with urlopen(request, timeout=60) as response:
+            payload = response.read(_MAX_COMMONS_IMAGE_BYTES + 1)
+        if len(payload) > _MAX_COMMONS_IMAGE_BYTES:
+            raise RuntimeError("Wikimedia Commons image exceeds the 40 MB limit.")
+        with Image.open(BytesIO(payload)) as source:
+            source.load()
+            if source.width < 1280 or source.width <= source.height:
+                raise RuntimeError(
+                    "Wikimedia Commons returned an image below landscape 1280px."
+                )
+            image = ImageOps.fit(
+                source.convert("RGB"),
+                (1920, 1080),
+                method=Image.Resampling.LANCZOS,
+            )
+            image.save(temporary, format="PNG", optimize=True)
+        complete = True
+    except HTTPError as error:
+        raise RuntimeError(
+            f"Unable to download Wikimedia Commons image (HTTP {error.code})."
+        ) from error
+    except URLError as error:
+        raise RuntimeError(
+            f"Unable to download Wikimedia Commons image: {error.reason}"
+        ) from error
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise RuntimeError(
+            f"Unable to decode Wikimedia Commons image: {error}"
+        ) from error
+    finally:
+        if not complete:
+            temporary.unlink(missing_ok=True)
+    temporary.replace(destination)
+
+
+def _query_commons_image(query: str) -> CommonsCandidate | None:
+    normalized_query = " ".join(query.split())[:100] or "technology"
+    data = _http_json(
+        WIKIMEDIA_API_URL
+        + "?"
+        + urlencode(
+            {
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": f"{normalized_query} filetype:bitmap",
+                "gsrnamespace": 6,
+                "gsrlimit": 30,
+                "prop": "imageinfo",
+                "inprop": "url",
+                "iiprop": "url|size|extmetadata",
+                "iiurlwidth": 1920,
+                "format": "json",
+                "formatversion": 2,
+            }
+        )
+    )
+    candidates = _commons_candidates(data)
+    return candidates[0] if candidates else None
 
 
 def _query_stock(
@@ -286,41 +470,94 @@ def fetch_stock_clip(
     output_dir: str | Path,
     pexels_api_key: str | None = None,
     pixabay_api_key: str | None = None,
-) -> Path:
+) -> Path | None:
     destination = Path(output_dir) / f"stock_{scene_id}.mp4"
     for asset in get_asset_licenses(database_path, video_id):
         if (
             asset.scene_id == scene_id
-            and Path(asset.local_path) == destination
-            and _is_valid_mp4(destination)
+            and Path(asset.local_path).parent == destination.parent
         ):
+            cached_path = Path(asset.local_path)
+            if (
+                cached_path.suffix.casefold() == ".mp4"
+                and _is_valid_mp4(cached_path)
+            ) or (
+                cached_path.suffix.casefold() == ".png"
+                and _is_valid_image(cached_path)
+            ):
+                return cached_path
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    pexels_key = pexels_api_key or os.environ.get("PEXELS_API_KEY")
+    pixabay_key = pixabay_api_key or os.environ.get("PIXABAY_API_KEY")
+    if pexels_key or pixabay_key:
+        try:
+            candidate = _query_stock(
+                query,
+                pexels_api_key=pexels_key,
+                pixabay_api_key=pixabay_key,
+            )
+            _download(candidate, destination)
+        except (RuntimeError, ValueError, OSError) as error:
+            _LOGGER.warning(
+                "Stock video unavailable for scene %s; trying Wikimedia Commons: %s",
+                scene_id,
+                error,
+            )
+        else:
+            record_asset_license(
+                database_path,
+                video_id=video_id,
+                scene_id=scene_id,
+                provider=candidate.provider,
+                source_url=candidate.source_url,
+                license_name=candidate.license_name,
+                license_url=candidate.license_url,
+                attribution=candidate.attribution,
+                commercial_ok=True,
+                local_path=destination,
+                rights_note=RIGHTS_NOTE,
+            )
             return destination
 
-    candidate = _query_stock(
-        query,
-        pexels_api_key=pexels_api_key or os.environ.get("PEXELS_API_KEY"),
-        pixabay_api_key=pixabay_api_key or os.environ.get("PIXABAY_API_KEY"),
-    )
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    _download(candidate, destination)
+    commons_destination = Path(output_dir) / f"commons_{scene_id}.png"
     try:
-        record_asset_license(
-            database_path,
-            video_id=video_id,
-            scene_id=scene_id,
-            provider=candidate.provider,
-            source_url=candidate.source_url,
-            license_name=candidate.license_name,
-            license_url=candidate.license_url,
-            attribution=candidate.attribution,
-            commercial_ok=True,
-            local_path=destination,
-            rights_note=RIGHTS_NOTE,
+        candidate = _query_commons_image(query)
+        if candidate is None:
+            _LOGGER.warning(
+                "No suitable Wikimedia Commons image found for scene %s; "
+                "using a generated evidence card.",
+                scene_id,
+            )
+            return None
+        _download_commons_image(candidate, commons_destination)
+    except (RuntimeError, ValueError, OSError) as error:
+        _LOGGER.warning(
+            "Wikimedia Commons fallback failed for scene %s; "
+            "using a generated evidence card: %s",
+            scene_id,
+            error,
         )
-    except Exception:
-        destination.unlink(missing_ok=True)
-        raise
-    return destination
+        commons_destination.unlink(missing_ok=True)
+        return None
+
+    record_asset_license(
+        database_path,
+        video_id=video_id,
+        scene_id=scene_id,
+        provider="wikimedia_commons",
+        source_url=candidate.source_url,
+        license_name=candidate.license_name,
+        license_url=candidate.license_url,
+        attribution=candidate.attribution,
+        commercial_ok=True,
+        local_path=commons_destination,
+        rights_note=(
+            "Creative Commons or public-domain image; retain required attribution "
+            "and review the source page and license terms before publishing."
+        ),
+    )
+    return commons_destination
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -546,7 +783,16 @@ def render_scene_visuals(
                 pexels_api_key=pexels_api_key,
                 pixabay_api_key=pixabay_api_key,
             )
-            generated[scene_id] = SceneVisual(scene_id, path, True)
+            if path is None:
+                path = visual_directory / f"scene_{scene_id}_fallback.png"
+                _render_evidence_card(scene, selected_title, dossier, path)
+                generated[scene_id] = SceneVisual(scene_id, path, False)
+            else:
+                generated[scene_id] = SceneVisual(
+                    scene_id,
+                    path,
+                    path.suffix.casefold() == ".mp4",
+                )
             continue
 
         path = visual_directory / f"scene_{scene_id}.png"

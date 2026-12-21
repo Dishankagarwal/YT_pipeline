@@ -1,3 +1,5 @@
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +15,7 @@ from yt_tier1_engine.db import (
     initialize_database,
 )
 from yt_tier1_engine.visuals import (
+    _commons_candidates,
     _pexels_candidates,
     _safe_media_url,
     fetch_stock_clip,
@@ -37,6 +40,44 @@ class VideoResponse:
             return content
         content, self.content = self.content[:size], self.content[size:]
         return content
+
+
+def _commons_payload(license_name: str = "CC BY-SA 4.0") -> dict:
+    return {
+        "query": {
+            "pages": {
+                "101": {
+                    "title": "File:Technology.jpg",
+                    "canonicalurl": (
+                        "https://commons.wikimedia.org/wiki/File:Technology.jpg"
+                    ),
+                    "imageinfo": [
+                        {
+                            "url": "https://upload.wikimedia.org/technology.jpg",
+                            "thumburl": (
+                                "https://upload.wikimedia.org/thumb/technology.jpg"
+                            ),
+                            "width": 2400,
+                            "height": 1600,
+                            "extmetadata": {
+                                "LicenseShortName": {"value": license_name},
+                                "LicenseUrl": {
+                                    "value": "https://creativecommons.org/licenses/by-sa/4.0/"
+                                },
+                                "Artist": {"value": "<a href='/wiki/User:Example'>Example Artist</a>"},
+                            },
+                        }
+                    ],
+                }
+            }
+        }
+    }
+
+
+def _commons_image_bytes() -> bytes:
+    stream = io.BytesIO()
+    Image.new("RGB", (1600, 900), (40, 100, 160)).save(stream, format="JPEG")
+    return stream.getvalue()
 
 
 class VisualsTests(unittest.TestCase):
@@ -141,6 +182,135 @@ class VisualsTests(unittest.TestCase):
     def test_rejects_non_provider_download_hosts(self) -> None:
         with self.assertRaisesRegex(ValueError, "untrusted media"):
             _safe_media_url("pexels", "https://example.org/video.mp4")
+
+    def test_commons_accepts_only_permitted_licenses_and_landscape_resolution(self) -> None:
+        for license_name in ("CC0 1.0", "Public domain", "CC BY 4.0", "CC BY-SA 4.0"):
+            self.assertEqual(len(_commons_candidates(_commons_payload(license_name))), 1)
+
+        array_pages = _commons_payload()
+        array_pages["query"]["pages"] = list(array_pages["query"]["pages"].values())
+        self.assertEqual(len(_commons_candidates(array_pages)), 1)
+        rejected = _commons_payload("CC BY-NC 4.0")
+        self.assertEqual(_commons_candidates(rejected), [])
+        low_resolution = _commons_payload()
+        low_resolution["query"]["pages"]["101"]["imageinfo"][0]["width"] = 1279
+        self.assertEqual(_commons_candidates(low_resolution), [])
+        portrait = _commons_payload()
+        portrait_info = portrait["query"]["pages"]["101"]["imageinfo"][0]
+        portrait_info["width"], portrait_info["height"] = 1400, 1600
+        self.assertEqual(_commons_candidates(portrait), [])
+
+    def test_missing_stock_keys_downloads_commons_image_and_records_attribution(self) -> None:
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch(
+                "yt_tier1_engine.visuals.urlopen",
+                side_effect=[
+                    VideoResponse(json.dumps(_commons_payload()).encode("utf-8")),
+                    VideoResponse(_commons_image_bytes()),
+                ],
+            ) as urlopen_mock,
+        ):
+            outputs = render_scene_visuals(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                script={
+                    "selected_title": "A technology story",
+                    "scenes": [
+                        {
+                            "scene_id": 4,
+                            "visual_type": "stock_video",
+                            "visual_brief": "An early chip manufacturing line",
+                            "narration": "The industry was changing.",
+                            "chart_spec": None,
+                        }
+                    ],
+                },
+                dossier={"source_urls": []},
+                output_dir=self.root / "visuals",
+            )
+
+        visual = outputs[4]
+        self.assertFalse(visual.is_video)
+        with Image.open(visual.media_path) as image:
+            self.assertEqual(image.size, (1920, 1080))
+        api_request = urlopen_mock.call_args_list[0].args[0]
+        self.assertIn("commons.wikimedia.org/w/api.php", api_request.full_url)
+        self.assertIn("YT-Tier1-Engine", api_request.get_header("User-agent"))
+        image_request = urlopen_mock.call_args_list[1].args[0]
+        self.assertEqual(
+            image_request.get_header("User-agent"),
+            api_request.get_header("User-agent"),
+        )
+        licenses = get_asset_licenses(self.database_path, self.video_id)
+        self.assertEqual(len(licenses), 1)
+        self.assertEqual(licenses[0].provider, "wikimedia_commons")
+        self.assertEqual(licenses[0].license_name, "CC BY-SA 4.0")
+        self.assertIn("Example Artist", licenses[0].attribution)
+        self.assertTrue(licenses[0].commercial_ok)
+
+    def test_failed_stock_api_falls_back_to_commons_image(self) -> None:
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch(
+                "yt_tier1_engine.visuals._http_json",
+                side_effect=[
+                    RuntimeError("API rate limited"),
+                    _commons_payload("CC BY 4.0"),
+                ],
+            ),
+            patch(
+                "yt_tier1_engine.visuals.urlopen",
+                return_value=VideoResponse(_commons_image_bytes()),
+            ),
+        ):
+            path = fetch_stock_clip(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                scene_id=6,
+                query="semiconductor plant",
+                output_dir=self.root / "visuals",
+                pexels_api_key="test-key",
+            )
+        self.assertIsNotNone(path)
+        self.assertEqual(path.suffix, ".png")
+        licenses = get_asset_licenses(self.database_path, self.video_id)
+        self.assertEqual(licenses[0].provider, "wikimedia_commons")
+
+    def test_failed_stock_api_and_no_commons_match_uses_generated_card(self) -> None:
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch(
+                "yt_tier1_engine.visuals._http_json",
+                side_effect=[RuntimeError("rate limited"), {"query": {"pages": {}}}],
+            ) as api_mock,
+        ):
+            outputs = render_scene_visuals(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                script={
+                    "selected_title": "A technology story",
+                    "scenes": [
+                        {
+                            "scene_id": 5,
+                            "visual_type": "stock_video",
+                            "visual_brief": "A chip factory",
+                            "narration": "A new era began.",
+                            "chart_spec": None,
+                        }
+                    ],
+                },
+                dossier={"source_urls": []},
+                output_dir=self.root / "visuals",
+                pexels_api_key="test-key",
+            )
+        api_mock.assert_called()
+        self.assertEqual(api_mock.call_count, 2)
+        self.assertFalse(outputs[5].is_video)
+        self.assertTrue(outputs[5].media_path.is_file())
+        self.assertIn("fallback", outputs[5].media_path.name)
+        with Image.open(outputs[5].media_path) as image:
+            self.assertEqual(image.size, (1920, 1080))
 
     def test_chart_and_callout_visuals_are_full_hd_pngs(self) -> None:
         chart_scene = SimpleNamespace(

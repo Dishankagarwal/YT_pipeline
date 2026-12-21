@@ -73,16 +73,20 @@ approval, or revenue.
   `PACKAGED` -> `SCRIPT_APPROVED` human approval.
 - Dashboard binds to `127.0.0.1`, exposes credential presence and selected TTS
   provider but never key values, checks same-origin writes, and does not start
-  rendering or publishing.
+  rendering or publishing. The responsive dashboard presents topic discovery,
+  video queue, story review, recent jobs, tool readiness, and optional key
+  status in a creator-friendly layout.
 - Scene TTS supports local Kokoro-82M, ElevenLabs, Cartesia, and silent FFmpeg
   mock audio. Kokoro is lazy-loaded from the optional `kokoro` dependency extra;
   its language and voice settings participate in audio caching. Audio files are
   cached by scene text/provider settings and exact character usage is stored per
   scene and aggregated on the video row.
-- Stock scenes download landscape 1080p+ Pexels/Pixabay clips and record source,
-  license, attribution, platform commercial flag, and a rights-review note in
-  `asset_licenses`. Charts, evidence cards, and three thumbnails are generated
-  locally.
+- Stock scenes prefer Pexels/Pixabay landscape 1080p+ clips, then use Wikimedia
+  Commons landscape photos at least 1280px wide under CC0, Public Domain, CC BY,
+  or CC BY-SA licenses. External assets record source, license, attribution,
+  commercial flag, and a rights-review note in `asset_licenses`. Failed searches
+  fall back to a styled local evidence card; charts, cards, and three thumbnails
+  are generated locally.
 - `build --video-id <id>` accepts only `SCRIPT_APPROVED`, assembles 1920×1080
   30-fps H.264/AAC output with FFmpeg, writes script-synced SRT captions (or
   optional faster-whisper output), verifies all deliverables, then advances to
@@ -277,12 +281,41 @@ files.
   Generated a real local Kokoro MP3 smoke sample (54 narration characters,
   about 4 seconds) and verified it with ffprobe. `pip check`, CLI help, and
   `git diff --check` pass. A complete video build remains pending an approved
-  script and Pexels/Pixabay credentials.
+  script.
+
+### 2026-12-21 — Zero-key stock visual fallback
+
+- Added Wikimedia Commons image search with a descriptive User-Agent, landscape
+  1280px minimum filtering, and allowlisted CC0/Public Domain/CC BY/CC BY-SA
+  license metadata.
+- Commons images are normalized to 1920×1080 stills and recorded with source,
+  license, attribution, and rights-review status; existing render zoom/pan gives
+  them subtle motion.
+- Stock APIs now fall back to Commons on missing keys or failed stock calls; if
+  no eligible photo is found, the scene uses a generated evidence card.
+- Added mocked HTTP coverage for license filtering, metadata/image fetch and
+  User-Agent headers, attribution persistence, API-failure fallback, and card
+  fallback.
+- Validation: `python -m pytest -q` passes 72 tests on Python 3.13 and
+  `python -m unittest discover -s tests -q` passes 72 tests in the Python 3.12
+  environment. Python compile and `git diff --check` pass; no live Wikimedia
+  requests were made.
+
+### 2026-12-21 — Creator dashboard refresh
+
+- Refreshed dashboard copy and responsive layout for story discovery, queue,
+  research/script review, recent jobs, and setup status.
+- Added clearer next-action hints, local privacy messaging, optional-vs-required
+  credential states, and a visible no-key Wikimedia Commons fallback status.
+- Preserved existing dashboard actions and same-origin local-only behavior.
+- Validation: `python -m pytest -q` passes 72 tests; dashboard assets and
+  overview API return successfully, queue selection exposes the research action,
+  desktop and mobile layouts are responsive, JavaScript syntax, Python compile,
+  and `git diff --check` pass.
 
 ## Next small steps
 
-1. Complete one live research run after Gemini and Search grounding quotas are
-   available; review the dossier and citations.
-2. Configure a stock API key if the approved script uses stock-video scenes.
-3. Build one approved video, review narration, license records, captions, and
+1. Research and draft a queued topic once Gemini quota is available; review the
+   dossier and citations, then approve the script.
+2. Build one approved video and review narration, license records, captions, and
    thumbnails before adding automated quality checks.
