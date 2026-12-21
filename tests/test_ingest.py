@@ -12,10 +12,12 @@ from yt_tier1_engine.db import (
 from yt_tier1_engine.ingest import (
     Candidate,
     ScoredCandidate,
+    USER_AGENT,
     _fetch_feed_candidates,
     _parse_duration_seconds,
     fetch_youtube_outliers,
     ingest_topics,
+    load_config,
     score_candidates,
     select_by_content_mix,
 )
@@ -92,6 +94,16 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0].content_horizon, "evergreen")
         self.assertIn("Details & analysis", candidates[0].summary)
+        self.assertEqual(
+            read_url.call_args.args[1],
+            {"User-Agent": USER_AGENT},
+        )
+
+    def test_config_uses_current_arxiv_rss_endpoint(self) -> None:
+        config_path = Path(__file__).parents[1] / "config" / "niche_config.yaml"
+        config = load_config(config_path)
+        arxiv = next(feed for feed in config["feeds"] if feed["name"] == "arXiv AI")
+        self.assertEqual(arxiv["url"], "https://rss.arxiv.org/rss/cs.AI")
 
     @patch("yt_tier1_engine.ingest._get_json")
     def test_hacker_news_feed_reads_top_story_candidates(self, get_json) -> None:
@@ -164,7 +176,7 @@ class IngestTests(unittest.TestCase):
             7,
         )
 
-    def test_content_mix_does_not_overfill_when_one_horizon_is_missing(self) -> None:
+    def test_content_mix_fills_remaining_slots_when_one_horizon_is_missing(self) -> None:
         only_evergreen = [
             ScoredCandidate(
                 Candidate(
@@ -189,7 +201,7 @@ class IngestTests(unittest.TestCase):
             minimum_score=5,
         )
 
-        self.assertEqual(len(selected), 7)
+        self.assertEqual(len(selected), 10)
         self.assertTrue(
             all(item.candidate.content_horizon == "evergreen" for item in selected)
         )
@@ -256,6 +268,8 @@ class IngestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "pipeline.db"
             initialize_database(database_path)
+            configured_models = load_config(config_path)["models"]["scoring"]
+
             result = ingest_topics(
                 database_path=database_path,
                 config_path=config_path,
@@ -270,6 +284,51 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(result.queued_count, 10)
         self.assertEqual(len(videos), 10)
         self.assertEqual((evergreen, trending), (7, 3))
+        self.assertEqual(
+            score_candidates_mock.call_args.kwargs["model"],
+            configured_models,
+        )
+
+    @patch("yt_tier1_engine.ingest.score_candidates")
+    @patch("yt_tier1_engine.ingest.collect_candidates")
+    def test_ingest_fills_limit_and_warns_when_horizon_mix_is_unavailable(
+        self, collect_candidates_mock, score_candidates_mock
+    ) -> None:
+        candidates = [
+            Candidate(
+                title=f"Evergreen {index}",
+                url=f"https://example.org/evergreen-{index}",
+                source_type="rss",
+                summary="Summary",
+                content_horizon="evergreen",
+            )
+            for index in range(3)
+        ]
+        collect_candidates_mock.return_value = (candidates, [])
+        score_candidates_mock.return_value = [
+            ScoredCandidate(candidate, 8, "good fit") for candidate in candidates
+        ]
+        config_path = Path(__file__).parents[1] / "config" / "niche_config.yaml"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "pipeline.db"
+            initialize_database(database_path)
+            result = ingest_topics(
+                database_path=database_path,
+                config_path=config_path,
+                gemini_api_key="gemini-key",
+                youtube_api_key=None,
+                limit=3,
+            )
+
+            self.assertEqual(result.queued_count, 3)
+            self.assertTrue(
+                any(
+                    "could not satisfy the configured evergreen/trending mix"
+                    in warning
+                    for warning in result.warnings
+                )
+            )
+            self.assertEqual(len(list_videos(database_path)), 3)
 
 
 if __name__ == "__main__":

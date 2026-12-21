@@ -47,8 +47,8 @@ Benchmark-channel ingestion uses the YouTube Data API; feed ingestion can still
 run without a YouTube key. SEC requests require an identifying `SEC_USER_AGENT`
 contact string. Gemini scores candidates 1–10. Ingestion avoids duplicate source
 URLs and targets the configured evergreen/trending ratio; if one type is
-unavailable, it queues fewer items and reports a warning instead of silently
-breaking the target mix.
+unavailable, it fills the requested limit from other eligible candidates when
+possible and reports that the target mix could not be met.
 
 ## Run grounded research
 
@@ -65,9 +65,16 @@ feeds, scores candidates with Gemini, and prints the IDs of queued videos.
 
 The `research` command is the one-video live test: it selects the highest-scored
 `DISCOVERED` topic (or accepts an explicit `--video-id`) and calls Gemini with
-native Google Search grounding, extracts selected grounded pages with trafilatura,
-validates the structured result with Pydantic, stores
+native Google Search grounding once, retries 429 rate-limit responses with
+bounded exponential backoff, extracts the original and top grounded pages with
+trafilatura, validates the structured result locally with Pydantic, stores
 `data/runs/<video-id>/dossier.json`, and advances the video to `RESEARCHED`.
+Model chains are ordered in `config/niche_config.yaml`. Topic scoring starts with
+the high-throughput `gemini-3.5-flash-lite`; grounded research starts with the
+stronger `gemini-3.8-flash`. On 429 / `RESOURCE_EXHAUSTED`, the client retries
+with bounded backoff, then advances through the remaining configured models.
+Other API errors do not trigger failover. Google Search grounding may have
+separate quotas or billing from model RPM/RPD limits.
 API-backed scoring and research can incur usage charges. Claims carry source
 URLs, corroboration status, and uncertainty flags; model output is not a
 substitute for editorial verification.

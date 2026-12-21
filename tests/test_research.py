@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from google.genai import errors
+
 from yt_tier1_engine.db import (
     create_topic_video,
     get_discovered_video,
@@ -19,9 +21,12 @@ from yt_tier1_engine.research import (
 )
 
 
-def grounded_response(url: str = "https://example.org/primary") -> SimpleNamespace:
+def grounded_response(
+    url: str = "https://example.org/primary",
+    text: str = "Grounded summary of the research.",
+) -> SimpleNamespace:
     return SimpleNamespace(
-        text="Grounded summary of the research.",
+        text=text,
         candidates=[
             SimpleNamespace(
                 grounding_metadata=SimpleNamespace(
@@ -143,10 +148,9 @@ class ResearchWorkflowTests(unittest.TestCase):
         self, client_factory, _read_source, _extract
     ) -> None:
         client = client_factory.return_value
-        client.models.generate_content.side_effect = [
-            grounded_response(),
-            SimpleNamespace(text=dossier_response()),
-        ]
+        client.models.generate_content.return_value = grounded_response(
+            text=dossier_response()
+        )
 
         dossier_path = research_video(
             database_path=self.database_path,
@@ -160,15 +164,15 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.assertEqual(dossier["claims"][0]["source_url"], "https://example.org/primary")
         self.assertTrue(dossier_path.exists())
         self.assertEqual(list_videos(self.database_path)[0].status, "RESEARCHED")
-        self.assertEqual(len(client.models.generate_content.call_args_list), 2)
-        first_config = client.models.generate_content.call_args_list[0].kwargs["config"]
-        second_config = client.models.generate_content.call_args_list[1].kwargs["config"]
-        self.assertIsNotNone(first_config.tools[0].google_search)
-        self.assertIsNone(first_config.response_schema)
-        self.assertIsNone(first_config.response_json_schema)
-        self.assertIsNone(second_config.tools)
-        self.assertIsNone(second_config.response_schema)
-        self.assertIsNotNone(second_config.response_json_schema)
+        self.assertEqual(client.models.generate_content.call_count, 1)
+        config = client.models.generate_content.call_args.kwargs["config"]
+        self.assertIsNotNone(config.tools[0].google_search)
+        self.assertIsNone(config.response_schema)
+        self.assertIsNone(config.response_json_schema)
+        self.assertEqual(
+            {call.args[0] for call in _read_source.call_args_list},
+            {"https://example.org/topic", "https://example.org/primary"},
+        )
         client.close.assert_called_once()
 
     @patch("yt_tier1_engine.research.trafilatura.extract", return_value="Extracted text.")
@@ -178,12 +182,13 @@ class ResearchWorkflowTests(unittest.TestCase):
         self, client_factory, _read_source, _extract
     ) -> None:
         client = client_factory.return_value
-        client.models.generate_content.side_effect = [
-            grounded_response(),
-            SimpleNamespace(text=dossier_response("https://fake.example/claim")),
-        ]
+        client.models.generate_content.return_value = grounded_response(
+            text=dossier_response("https://fake.example/claim")
+        )
 
-        with self.assertRaisesRegex(ValueError, "not present in Gemini grounding"):
+        with self.assertRaisesRegex(
+            ValueError, "not present in the topic source or Gemini grounding"
+        ):
             research_video(
                 database_path=self.database_path,
                 video_id=self.video_id,
@@ -194,6 +199,39 @@ class ResearchWorkflowTests(unittest.TestCase):
 
         self.assertEqual(list_videos(self.database_path)[0].status, "DISCOVERED")
         self.assertFalse((self.root / "runs" / str(self.video_id) / "dossier.json").exists())
+
+    @patch("yt_tier1_engine.gemini_models.time.sleep")
+    @patch(
+        "yt_tier1_engine.research.trafilatura.extract",
+        return_value="Extracted source content.",
+    )
+    @patch(
+        "yt_tier1_engine.research._read_grounded_source",
+        return_value=b"<html>Source</html>",
+    )
+    @patch("yt_tier1_engine.research.genai.Client")
+    def test_retries_grounded_call_on_resource_exhausted(
+        self, client_factory, _read_source, _extract, sleep
+    ) -> None:
+        client = client_factory.return_value
+        client.models.generate_content.side_effect = [
+            errors.APIError(
+                429,
+                {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Rate limit"}},
+            ),
+            grounded_response(text=dossier_response()),
+        ]
+
+        research_video(
+            database_path=self.database_path,
+            video_id=self.video_id,
+            config_path=self.config_path,
+            api_key="gemini-key",
+            output_dir=self.root / "runs",
+        )
+
+        self.assertEqual(client.models.generate_content.call_count, 2)
+        sleep.assert_called_once_with(1)
 
     @patch("yt_tier1_engine.research.genai.Client")
     def test_refuses_ungrounded_response_without_citations(self, client_factory) -> None:

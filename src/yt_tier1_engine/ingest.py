@@ -28,9 +28,16 @@ from yt_tier1_engine.db import (
     save_discovered_topics,
 )
 from yt_tier1_engine.gemini_schema import gemini_json_schema
+from yt_tier1_engine.gemini_models import (
+    configured_model_chain,
+    generate_content_with_fallback,
+)
 
 YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
-USER_AGENT = "yt-tier1-engine/0.1"
+USER_AGENT = (
+    "Mozilla/5.0 (compatible; YT-Tier1-Engine/0.1; "
+    "+https://github.com/Dishankagarwal/YT_pipeline)"
+)
 
 
 @dataclass(frozen=True)
@@ -97,7 +104,9 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
 
 
 def _read_url(url: str, headers: dict[str, str] | None = None) -> bytes:
-    request = Request(url, headers=headers or {"User-Agent": USER_AGENT})
+    request_headers = {"User-Agent": USER_AGENT}
+    request_headers.update(headers or {})
+    request = Request(url, headers=request_headers)
     with urlopen(request, timeout=20) as response:
         return response.read()
 
@@ -385,7 +394,7 @@ def score_candidates(
     candidates: list[Candidate],
     *,
     api_key: str,
-    model: str,
+    model: str | list[str],
 ) -> list[ScoredCandidate]:
     if not candidates:
         return []
@@ -412,14 +421,16 @@ def score_candidates(
     client = None
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=model,
+        response, _used_model = generate_content_with_fallback(
+            client,
+            model_chain=configured_model_chain(model, task="scoring"),
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_json_schema=gemini_json_schema(CandidateScoreResponse),
                 temperature=0.1,
             ),
+            task="topic scoring",
         )
         if not response.text:
             raise ValueError("Gemini returned an empty topic-scoring response.")
@@ -466,13 +477,35 @@ def select_by_content_mix(
         reverse=True,
     )
     requested = min(limit, len(eligible))
+    evergreen_needed, trending_needed = _target_horizon_counts(
+        requested,
+        existing_evergreen=existing_evergreen,
+        existing_trending=existing_trending,
+        evergreen_ratio=evergreen_ratio,
+    )
+    selected = evergreen[:evergreen_needed] + trending[:trending_needed]
+    if len(selected) < requested:
+        selected_urls = {item.candidate.url for item in selected}
+        remaining = sorted(
+            (item for item in eligible if item.candidate.url not in selected_urls),
+            key=lambda item: item.score,
+            reverse=True,
+        )
+        selected.extend(remaining[: requested - len(selected)])
+    return sorted(selected, key=lambda item: item.score, reverse=True)
+
+
+def _target_horizon_counts(
+    requested: int,
+    *,
+    existing_evergreen: int,
+    existing_trending: int,
+    evergreen_ratio: float,
+) -> tuple[int, int]:
     total_after = existing_evergreen + existing_trending + requested
     target_evergreen = math.floor(total_after * evergreen_ratio + 0.5)
     evergreen_needed = max(0, min(requested, target_evergreen - existing_evergreen))
-    trending_needed = requested - evergreen_needed
-
-    selected = evergreen[:evergreen_needed] + trending[:trending_needed]
-    return sorted(selected, key=lambda item: item.score, reverse=True)
+    return evergreen_needed, requested - evergreen_needed
 
 
 def ingest_topics(
@@ -524,7 +557,7 @@ def ingest_topics(
     scored = score_candidates(
         candidates_to_score,
         api_key=gemini_api_key,
-        model=str(config["models"]["scoring"]),
+        model=config["models"]["scoring"],
     )
     evergreen_count, trending_count = active_horizon_counts(database_path)
     ingestion_config = config["ingestion"]
@@ -536,6 +569,30 @@ def ingest_topics(
         evergreen_ratio=float(ingestion_config["evergreen_ratio"]),
         minimum_score=int(ingestion_config["min_tier1_score"]),
     )
+    eligible_count = sum(
+        item.score >= int(ingestion_config["min_tier1_score"]) for item in scored
+    )
+    requested = min(limit, eligible_count)
+    evergreen_needed, trending_needed = _target_horizon_counts(
+        requested,
+        existing_evergreen=evergreen_count,
+        existing_trending=trending_count,
+        evergreen_ratio=float(ingestion_config["evergreen_ratio"]),
+    )
+    selected_evergreen = sum(
+        item.candidate.content_horizon == "evergreen" for item in selected
+    )
+    selected_trending = sum(
+        item.candidate.content_horizon == "trending" for item in selected
+    )
+    if (
+        selected_evergreen < evergreen_needed
+        or selected_trending < trending_needed
+    ):
+        warnings.append(
+            "The available candidates could not satisfy the configured "
+            "evergreen/trending mix; filled remaining slots from available candidates."
+        )
     topics = [
         TopicCandidate(
             source_title=item.candidate.title,
@@ -548,9 +605,9 @@ def ingest_topics(
         for item in selected
     ]
     video_ids = save_discovered_topics(database_path, topics)
-    if len(selected) < min(limit, len([item for item in scored if item.score >= int(ingestion_config["min_tier1_score"])])):
+    if len(selected) < limit:
         warnings.append(
-            "Fewer topics were queued than eligible because the available candidate "
-            "pool could not satisfy the configured evergreen/trending mix."
+            f"Only {len(selected)} eligible topic(s) were available for the "
+            f"requested limit of {limit}."
         )
     return IngestResult(queued_count=len(video_ids), warnings=tuple(warnings))

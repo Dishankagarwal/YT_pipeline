@@ -43,12 +43,19 @@ approval, or revenue.
   the shared atomic topic/video helper.
 - Existing topic schemas are migrated additively to store source type, horizon,
   summary, and relevance score. Duplicate source URLs are skipped.
-- Evergreen/trending queue selection targets the configured ratio and leaves
-  items unqueued, with a warning, if the available candidates cannot satisfy it.
+- Evergreen/trending queue selection targets the configured ratio; when one
+  horizon is short, it fills remaining slots from other eligible candidates and
+  reports the unmet mix as a warning.
 - Gemini scoring is capped and balanced across both horizons to keep scoring
   requests bounded and avoid exhausting the candidate budget on one feed type.
-- Research uses Gemini Google Search grounding and trafilatura; Pydantic validates
-  claim-level source/corroboration/uncertainty fields.
+- Scoring and research use ordered model chains from `config/niche_config.yaml`.
+  Scoring prioritizes high-throughput Flash-Lite models; research prioritizes
+  stronger Flash models, then falls back to Flash-Lite models. Only 429 /
+  `RESOURCE_EXHAUSTED` errors trigger retry and model failover.
+- Research uses one Gemini Google Search-grounded request per video, with bounded
+  exponential retries for 429 responses, and trafilatura extracts the topic and
+  top grounded source pages. Pydantic validates claim-level
+  source/corroboration/uncertainty fields locally.
 - The structured dossier citations are checked against URLs returned in Gemini's
   grounding metadata; unsupported URLs abort without advancing state.
 - Successful research persists a JSON dossier and advances its video to
@@ -143,6 +150,40 @@ files.
   schema, while Step B uses a sanitized structured schema without search tools.
 - Validation: `python -m pytest -q` passes 30 tests; SDK schema construction and
   `git diff --check` pass. No live Gemini calls were made.
+
+### 2026-12-21 — First live-run refinements
+
+- Updated arXiv ingestion to `https://rss.arxiv.org/rss/cs.AI` and use an
+  identifying app User-Agent on requests, including RSS/feed fetches.
+- Ingestion now fills the requested limit from the remaining eligible topics
+  when the available pool cannot satisfy the configured horizon mix, and reports
+  the mix shortfall.
+- Research now creates the validated dossier in one Google Search-grounded
+  Gemini request, extracts the topic and top grounded pages with trafilatura,
+  verifies citations, and retries 429 / `RESOURCE_EXHAUSTED` responses using
+  bounded exponential backoff.
+- Validation: focused ingest/research tests pass; full-suite validation pending.
+  No live API calls were made.
+
+### 2026-12-21 — Select quota-appropriate Gemini model
+
+- Initially updated scoring and grounded research to `gemini-3.5-flash-lite`,
+  the account's highest-volume listed text model at 15 RPM / 500 RPD.
+- Verified the model supports structured output and Google Search grounding in
+  the Gemini API model documentation. Grounding may still have separate quota
+  or billing limits; no live request was made.
+
+### 2026-12-21 — Add model quota failover
+
+- Added ordered four-model chains for scoring and grounded research. Scoring
+  prioritizes Flash-Lite models with higher request allowances; research
+  prioritizes higher-capability Flash models.
+- Added shared 429 / `RESOURCE_EXHAUSTED` handling: bounded exponential retries
+  for the active model, followed by the next configured model. Non-quota API
+  failures remain explicit and do not silently switch models.
+- Added unit tests for retry timing, fallback order, and non-quota error handling.
+- Google Search grounding can have separate project quota or billing; model
+  fallback cannot bypass a shared grounding limit.
 
 ## Next small steps
 

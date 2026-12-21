@@ -37,7 +37,7 @@ feeds:
   - name: "arXiv AI"
     type: rss
     content_horizon: evergreen
-    url: "https://export.arxiv.org/rss/cs.AI"
+    url: "https://rss.arxiv.org/rss/cs.AI"
   - name: "Hacker News top stories"
     type: hn
     content_horizon: trending
@@ -53,8 +53,17 @@ feeds:
     url: "https://techcrunch.com/feed/"
 
 models:
-  scoring: "gemini-2.5-flash"
-  research: "gemini-2.5-flash"
+  # Ordered primary-to-fallback chains; quota errors advance to the next model.
+  scoring:
+    - "gemini-3.5-flash-lite"
+    - "gemini-3.1-flash-lite"
+    - "gemini-3.8-flash"
+    - "gemini-3.6-flash"
+  research:
+    - "gemini-3.8-flash"
+    - "gemini-3.6-flash"
+    - "gemini-3.5-flash-lite"
+    - "gemini-3.1-flash-lite"
 
 research:
   max_grounded_sources: 5
