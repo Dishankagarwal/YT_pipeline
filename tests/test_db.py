@@ -6,8 +6,12 @@ from pathlib import Path
 from yt_tier1_engine.db import (
     create_topic,
     create_video,
+    get_researched_video_id,
+    get_script_package,
     initialize_database,
+    save_research_dossier,
     save_discovered_topics,
+    save_script_package,
     transition_video,
     TopicCandidate,
 )
@@ -113,6 +117,28 @@ class VideoStateTests(unittest.TestCase):
         finally:
             connection.close()
         self.assertEqual((topic_count, video_count), (2, 2))
+
+    def test_script_package_persists_and_advances_researched_video(self) -> None:
+        save_research_dossier(
+            self.database_path,
+            self.video_id,
+            '{"topic_title":"Example","source_urls":["https://example.org/source"]}',
+        )
+        self.assertEqual(
+            get_researched_video_id(self.database_path),
+            self.video_id,
+        )
+
+        script_json = '{"selected_title":"Example script"}'
+        save_script_package(self.database_path, self.video_id, script_json)
+
+        self.assertEqual(get_script_package(self.database_path, self.video_id), script_json)
+        self.assertIsNone(get_researched_video_id(self.database_path))
+        transition_video(self.database_path, self.video_id, "SCRIPT_APPROVED")
+
+    def test_script_package_requires_researched_video(self) -> None:
+        with self.assertRaisesRegex(ValueError, "only be saved for a RESEARCHED video"):
+            save_script_package(self.database_path, self.video_id, "{}")
 
 
 if __name__ == "__main__":

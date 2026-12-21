@@ -144,6 +144,33 @@ class CliTests(unittest.TestCase):
             research_mock.call_args.kwargs["api_key"], "gemini-test-key"
         )
 
+    @patch("yt_tier1_engine.cli.generate_script")
+    def test_draft_command_invokes_script_generation(self, generate_script_mock) -> None:
+        script_path = Path(self.temp_dir.name) / "script.json"
+        generate_script_mock.return_value = script_path
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "gemini-test-key"}):
+            output = StringIO()
+            with redirect_stdout(output):
+                result = main(
+                    self.common_args
+                    + [
+                        "draft",
+                        "--video-id",
+                        "42",
+                        "--config",
+                        "config/niche_config.yaml",
+                        "--output-dir",
+                        str(self.temp_dir.name),
+                    ]
+                )
+
+        self.assertEqual(result, 0)
+        self.assertIn(str(script_path), output.getvalue())
+        self.assertEqual(generate_script_mock.call_args.kwargs["video_id"], 42)
+        self.assertEqual(
+            generate_script_mock.call_args.kwargs["api_key"], "gemini-test-key"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

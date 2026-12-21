@@ -14,12 +14,13 @@ from dotenv import load_dotenv
 from yt_tier1_engine.db import create_topic_video, initialize_database, list_videos
 from yt_tier1_engine.ingest import ingest_topics
 from yt_tier1_engine.research import research_video
+from yt_tier1_engine.script_gen import generate_script
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yt-tier1",
-        description="Discover topics and research them into grounded dossiers.",
+        description="Discover topics, research them, and draft scripts.",
     )
     parser.add_argument(
         "--database",
@@ -51,6 +52,23 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     research.add_argument("--config", type=Path, default=Path("config/niche_config.yaml"))
     research.add_argument("--output-dir", type=Path, default=Path("data/runs"))
+
+    draft = commands.add_parser(
+        "draft", help="Generate a packaging-first script from a saved dossier"
+    )
+    draft.add_argument(
+        "--video-id",
+        type=int,
+        help="Specific RESEARCHED video ID (default: highest-scored researched topic)",
+    )
+    draft.add_argument("--config", type=Path, default=Path("config/niche_config.yaml"))
+    draft.add_argument("--output-dir", type=Path, default=Path("data/runs"))
+    draft.add_argument(
+        "--feedback",
+        type=Path,
+        default=Path("data/weekly_feedback.md"),
+        help="Optional analytics feedback file",
+    )
     return parser
 
 
@@ -107,6 +125,18 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output_dir,
             )
             print(f"Research complete: {dossier_path}")
+            return 0
+
+        if args.command == "draft":
+            script_path = generate_script(
+                database_path=args.database,
+                video_id=args.video_id,
+                config_path=args.config,
+                api_key=os.environ.get("GEMINI_API_KEY"),
+                output_dir=args.output_dir,
+                weekly_feedback_path=args.feedback,
+            )
+            print(f"Script package complete: {script_path}")
             return 0
 
         videos = list_videos(args.database)

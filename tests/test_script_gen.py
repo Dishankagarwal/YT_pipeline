@@ -1,0 +1,232 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from yt_tier1_engine.db import (
+    create_topic_video,
+    get_script_package,
+    initialize_database,
+    list_videos,
+    save_research_dossier,
+)
+from yt_tier1_engine.script_gen import generate_script
+
+
+def dossier_payload() -> dict:
+    return {
+        "topic_title": "A technology company case study",
+        "core_thesis": "The company made a consequential strategic choice.",
+        "claims": [
+            {
+                "claim": "The company disclosed this decision in its filing.",
+                "source_url": "https://example.org/filing",
+                "supporting_source_urls": ["https://example.org/report"],
+                "corroborated": True,
+                "uncertainty_flag": None,
+            }
+        ],
+        "timeline": [],
+        "chart_datasets": [
+            {
+                "title": "Reported annual revenue",
+                "chart_type": "line",
+                "unit": "USD billions",
+                "points": [
+                    {
+                        "claim": "Revenue in the first year.",
+                        "source_url": "https://example.org/filing",
+                        "corroborated": False,
+                        "uncertainty_flag": "The dossier cites one source.",
+                        "label": "2023",
+                        "value": 15.0,
+                    },
+                    {
+                        "claim": "Revenue in the second year.",
+                        "source_url": "https://example.org/report",
+                        "corroborated": False,
+                        "uncertainty_flag": "The dossier cites one source.",
+                        "label": "2024",
+                        "value": 18.0,
+                    },
+                ],
+                "as_of_date": "2024-12-31",
+            }
+        ],
+        "counter_arguments": [],
+        "source_urls": [
+            "https://example.org/filing",
+            "https://example.org/report",
+        ],
+    }
+
+
+def package_payload(hook: str) -> dict:
+    return {
+        "title_variants": [
+            "Why the Company Made This Bet",
+            "The Decision That Changed Its Future",
+            "How One Strategy Reshaped the Business",
+        ],
+        "selected_title": "The Decision That Changed Its Future",
+        "thumbnail_concepts": [
+            {
+                "visual_concept": "A factory split between two eras",
+                "text_overlay": "THE BIG BET",
+                "fact_ref": "fact_1",
+            },
+            {
+                "visual_concept": "A boardroom facing a turning point",
+                "text_overlay": "TOO LATE?",
+                "fact_ref": "fact_1",
+            },
+            {
+                "visual_concept": "A product roadmap at a crossroads",
+                "text_overlay": "ONE CHOICE",
+                "fact_ref": "fact_1",
+            },
+        ],
+        "hook_30s_text": hook,
+        "hook_fact_ref": "fact_1",
+    }
+
+
+def body_payload(hook: str, invalid_chart_ref: bool = False) -> dict:
+    scenes = []
+    for scene_id in range(1, 11):
+        visual_type = "custom_chart" if scene_id <= 5 else "stock_video"
+        narration = (
+            hook + " " + " ".join(f"scene{scene_id}word{word}" for word in range(60))
+            if scene_id == 1
+            else " ".join(f"scene{scene_id}word{word}" for word in range(140))
+        )
+        scenes.append(
+            {
+                "scene_id": scene_id,
+                "narration": narration,
+                "visual_type": visual_type,
+                "visual_brief": f"Show supporting evidence for scene {scene_id}.",
+                "claim_refs": ["fact_1"],
+                "chart_dataset_ref": (
+                    "chart_missing"
+                    if invalid_chart_ref and scene_id == 1
+                    else "chart_1" if visual_type == "custom_chart" else None
+                ),
+            }
+        )
+    return {
+        "format_style": "case_study",
+        "scenes": scenes,
+    }
+
+
+class ScriptGenerationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.database_path = self.root / "pipeline.db"
+        initialize_database(self.database_path)
+        _, self.video_id = create_topic_video(
+            self.database_path,
+            "A technology company case study",
+            "https://example.org/topic",
+            raw_summary="A researched technology-company topic.",
+            tier1_relevance_score=8,
+        )
+        self.dossier = dossier_payload()
+        save_research_dossier(
+            self.database_path,
+            self.video_id,
+            json.dumps(self.dossier),
+        )
+        self.config_path = Path(__file__).parents[1] / "config" / "niche_config.yaml"
+        self.hook = " ".join(f"hookword{index}" for index in range(80))
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_generates_cited_script_package_and_leaves_it_for_human_review(
+        self, client_factory
+    ) -> None:
+        client = client_factory.return_value
+        client.models.generate_content.side_effect = [
+            SimpleNamespace(text=json.dumps(package_payload(self.hook))),
+            SimpleNamespace(text=json.dumps(body_payload(self.hook))),
+        ]
+
+        script_path = generate_script(
+            database_path=self.database_path,
+            video_id=self.video_id,
+            config_path=self.config_path,
+            api_key="gemini-key",
+            output_dir=self.root / "runs",
+            weekly_feedback_path=self.root / "weekly_feedback.md",
+        )
+
+        artifact = json.loads(script_path.read_text(encoding="utf-8"))
+        self.assertEqual(artifact["narration_word_count"], 1400)
+        self.assertEqual(artifact["custom_visual_ratio"], 0.5)
+        self.assertEqual(artifact["format_style"], "case_study")
+        self.assertEqual(
+            artifact["scenes"][0]["chart_spec"]["title"],
+            self.dossier["chart_datasets"][0]["title"],
+        )
+        self.assertEqual(
+            artifact["source_urls"],
+            self.dossier["source_urls"],
+        )
+        self.assertTrue(artifact["human_review_required"])
+        self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
+        self.assertEqual(
+            get_script_package(self.database_path, self.video_id),
+            script_path.read_text(encoding="utf-8").strip(),
+        )
+        self.assertEqual(client.models.generate_content.call_count, 2)
+        for request in client.models.generate_content.call_args_list:
+            config = request.kwargs["config"]
+            self.assertIsNone(config.tools)
+            self.assertIsNotNone(config.response_json_schema)
+            schema = json.dumps(config.response_json_schema)
+            self.assertNotIn("additionalProperties", schema)
+            self.assertNotIn("additional_properties", schema)
+        client.close.assert_called_once()
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_rejects_unknown_chart_dataset_without_advancing_state(
+        self, client_factory
+    ) -> None:
+        client = client_factory.return_value
+        client.models.generate_content.side_effect = [
+            SimpleNamespace(text=json.dumps(package_payload(self.hook))),
+            SimpleNamespace(
+                text=json.dumps(body_payload(self.hook, invalid_chart_ref=True))
+            ),
+        ]
+
+        with self.assertRaisesRegex(ValueError, "unknown chart dataset"):
+            generate_script(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                config_path=self.config_path,
+                api_key="gemini-key",
+                output_dir=self.root / "runs",
+                weekly_feedback_path=self.root / "weekly_feedback.md",
+            )
+
+        self.assertEqual(list_videos(self.database_path)[0].status, "RESEARCHED")
+        self.assertFalse(
+            (self.root / "runs" / str(self.video_id) / "script.json").exists()
+        )
+
+    def test_requires_a_researched_video_and_an_api_key(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "GEMINI_API_KEY"):
+            generate_script(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                config_path=self.config_path,
+                api_key=None,
+                output_dir=self.root / "runs",
+            )

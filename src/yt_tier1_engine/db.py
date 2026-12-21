@@ -133,6 +133,15 @@ def initialize_database(database_path: str | Path) -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS script_packages (
+                video_id INTEGER PRIMARY KEY REFERENCES videos(id),
+                script_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
 
 
 def create_topic(
@@ -394,6 +403,68 @@ def get_research_dossier(database_path: str | Path, video_id: int) -> str | None
             "SELECT dossier_json FROM dossiers WHERE video_id = ?", (video_id,)
         ).fetchone()
     return None if row is None else str(row["dossier_json"])
+
+
+def get_researched_video_id(
+    database_path: str | Path,
+    video_id: int | None = None,
+) -> int | None:
+    query = """
+        SELECT videos.id
+        FROM videos
+        JOIN topics ON topics.id = videos.topic_id
+        WHERE videos.status = 'RESEARCHED'
+    """
+    params: tuple[int, ...] = ()
+    if video_id is not None:
+        query += " AND videos.id = ?"
+        params = (video_id,)
+    else:
+        query += " ORDER BY topics.tier1_relevance_score DESC, videos.id ASC LIMIT 1"
+    with _connect(database_path) as connection:
+        row = connection.execute(query, params).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def save_script_package(
+    database_path: str | Path,
+    video_id: int,
+    script_json: str,
+) -> None:
+    """Persist a generated package and advance RESEARCHED to PACKAGED atomically."""
+    now = _utc_now()
+    with _connect(database_path) as connection:
+        video = connection.execute(
+            "SELECT status FROM videos WHERE id = ?", (video_id,)
+        ).fetchone()
+        if video is None:
+            raise LookupError(f"Video not found: {video_id}")
+        if video["status"] != "RESEARCHED":
+            raise ValueError(
+                "A script package can only be saved for a RESEARCHED video; "
+                f"video #{video_id} is {video['status']}."
+            )
+
+        connection.execute(
+            """
+            INSERT INTO script_packages (video_id, script_json, created_at)
+            VALUES (?, ?, ?)
+            """,
+            (video_id, script_json, now),
+        )
+        connection.execute(
+            "UPDATE videos SET status = 'PACKAGED', updated_at = ? WHERE id = ?",
+            (now, video_id),
+        )
+
+
+def get_script_package(database_path: str | Path, video_id: int) -> str | None:
+    with _connect(database_path) as connection:
+        row = connection.execute(
+            "SELECT script_json FROM script_packages WHERE video_id = ?",
+            (video_id,),
+        ).fetchone()
+    return None if row is None else str(row["script_json"])
 
 
 def transition_video(

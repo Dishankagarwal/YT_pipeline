@@ -12,12 +12,13 @@ The initial foundation includes:
 - A configurable niche profile.
 - Topic ingestion from configured YouTube benchmarks and free feeds.
 - Gemini-grounded research with source-linked, Pydantic-validated dossiers.
+- Packaging-first, dossier-grounded script drafts with claim-linked scenes.
 - A CLI for one-topic research runs and queue inspection.
 - A local test suite using Python's standard library.
 
-Script generation, media production, uploads, and analytics are not implemented
-yet. Dossiers require human review. Do not put API keys, OAuth tokens, or generated
-media in Git.
+TTS, media production, uploads, and analytics are not implemented yet. Research
+dossiers and script packages still require human review before any paid
+production. Do not put API keys, OAuth tokens, or generated media in Git.
 
 ## Setup
 
@@ -73,19 +74,37 @@ Model chains are ordered in `config/niche_config.yaml`. Topic scoring starts wit
 the high-throughput `gemini-3.5-flash-lite`; grounded research starts with the
 stronger `gemini-3.8-flash`. On 429 / `RESOURCE_EXHAUSTED`, the client retries
 with bounded backoff, then advances through the remaining configured models.
+Script generation uses its own configured chain with the same failover policy.
 Other API errors do not trigger failover. Google Search grounding may have
 separate quotas or billing from model RPM/RPD limits.
 API-backed scoring and research can incur usage charges. Claims carry source
 URLs, corroboration status, and uncertainty flags; model output is not a
 substitute for editorial verification.
 
+## Generate a script draft
+
+```powershell
+python -m yt_tier1_engine draft --video-id 1
+```
+
+`draft` requires a saved `RESEARCHED` dossier and `GEMINI_API_KEY`. It runs a
+packaging pass first (three title options, three thumbnail concepts, and a
+75–90-word hook), then a body pass for a 1,300–1,600-word script. Scene claim
+references and source URLs are derived from the dossier; chart specifications
+are copied from its verified datasets. The format rotates among case-study,
+chronological, and comparison styles. Optional `data/weekly_feedback.md` informs
+future drafts.
+
+The output is `data/runs/<video-id>/script.json`; the database advances to
+`PACKAGED`, not `SCRIPT_APPROVED`. Review the draft before building the separate
+human-approval gate. This command does not start TTS or rendering.
+
 ## Initial development order
 
-1. Validate ingestion on configured feeds and benchmark channels.
-2. Research one `DISCOVERED` topic and review its dossier and citations.
-3. Build script generation from the reviewed dossier.
-4. Add a pre-TTS human approval step.
-5. Produce and review one complete local video before automating uploads.
+1. Validate ingestion and grounded research when project quotas are available.
+2. Review a dossier and a generated script package for quality.
+3. Implement the pre-TTS human approval step.
+4. Produce and review one complete local video before automating uploads.
 
 The channel focus and publishing assumptions in `config/niche_config.yaml` are
 starting hypotheses, not guarantees of audience reach, monetization, or revenue.

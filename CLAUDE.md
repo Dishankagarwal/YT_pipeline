@@ -17,7 +17,8 @@ approval, or revenue.
 - Start with a single end-to-end video and automated ingestion/research from the
   updated specification.
 - Keep human approval before paid generation/rendering and before scheduling.
-- No script generation, TTS, rendering, or upload until ingest/research is tested.
+- Downstream infrastructure can be built and tested offline with fixtures, but
+  live production remains gated on human review of research and scripts.
 - Use Python 3.11+ and SQLite; prefer the standard library until a dependency is
   needed by an implemented feature.
 - Keep credentials, generated media, and runtime databases local.
@@ -32,6 +33,8 @@ approval, or revenue.
   - `yt-tier1 queue`
   - `yt-tier1 research [--video-id <id>]` (defaults to the highest-scored
     `DISCOVERED` topic)
+  - `yt-tier1 draft [--video-id <id>]` (defaults to the highest-scored
+    `RESEARCHED` topic)
   - `python -m yt_tier1_engine` is the portable entry point if the installed
     scripts directory is not on `PATH`.
 - The default database path is `data/pipeline.db`; override it with
@@ -50,8 +53,9 @@ approval, or revenue.
   requests bounded and avoid exhausting the candidate budget on one feed type.
 - Scoring and research use ordered model chains from `config/niche_config.yaml`.
   Scoring prioritizes high-throughput Flash-Lite models; research prioritizes
-  stronger Flash models, then falls back to Flash-Lite models. Only 429 /
-  `RESOURCE_EXHAUSTED` errors trigger retry and model failover.
+  stronger Flash models, then falls back to Flash-Lite models. Script generation
+  uses its own similarly ordered chain. Only 429 / `RESOURCE_EXHAUSTED` errors
+  trigger retry and model failover.
 - Research uses one Gemini Google Search-grounded request per video, with bounded
   exponential retries for 429 responses, and trafilatura extracts the topic and
   top grounded source pages. Pydantic validates claim-level
@@ -60,7 +64,11 @@ approval, or revenue.
   grounding metadata; unsupported URLs abort without advancing state.
 - Successful research persists a JSON dossier and advances its video to
   `RESEARCHED` atomically.
-- No script generation, media production, or uploads exist yet.
+- Script generation uses a packaging pass followed by a dossier-grounded body
+  pass, persists `script.json` and advances `RESEARCHED` -> `PACKAGED`.
+- Script scenes cite dossier claim references; chart specs and description
+  sources are copied from the dossier. Generated scripts remain unapproved.
+- TTS, media production, human approval UI, and uploads are not implemented yet.
 
 ## Development and validation
 
@@ -185,10 +193,21 @@ files.
 - Google Search grounding can have separate project quota or billing; model
   fallback cannot bypass a shared grounding limit.
 
+### 2026-12-21 — Packaging-first script generation
+
+- Added `draft` CLI workflow consuming only a saved `RESEARCHED` dossier; it uses
+  mocked Gemini tests and requires no live keys during development.
+- Added packaging and body passes with title/hook constraints, rotating formats,
+  narration and visual-ratio bounds, dossier claim references, source-linked
+  scenes, and chart specs copied directly from dossier datasets.
+- Added persistent `script_packages` storage and atomic `RESEARCHED` ->
+  `PACKAGED` transition. The workflow never approves a script or starts TTS.
+- Validation: `python -m pytest -q` passes 42 tests; root and `draft` CLI help
+  smoke checks and `git diff --check` pass. No live API calls were made.
+
 ## Next small steps
 
-1. Configure `GEMINI_API_KEY`, `YOUTUBE_API_KEY`, and `SEC_USER_AGENT`, then run
-   `ingest --limit 1` and inspect the queue.
-2. Run one real `research` test for the highest-scored `DISCOVERED` topic and
-   review its dossier and citations.
-3. Review output quality before starting script generation.
+1. Complete one live research run after Gemini and Search grounding quotas are
+   available; review the dossier and citations.
+2. Run `draft --video-id <id>` on an approved dossier and assess script quality.
+3. Build the Gate 1 human approval flow before implementing TTS.
