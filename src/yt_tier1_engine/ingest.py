@@ -27,6 +27,7 @@ from yt_tier1_engine.db import (
     existing_topic_urls,
     save_discovered_topics,
 )
+from yt_tier1_engine.gemini_schema import gemini_json_schema
 
 YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 USER_AGENT = "yt-tier1-engine/0.1"
@@ -416,7 +417,7 @@ def score_candidates(
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=CandidateScoreResponse,
+                response_json_schema=gemini_json_schema(CandidateScoreResponse),
                 temperature=0.1,
             ),
         )

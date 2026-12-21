@@ -40,7 +40,9 @@ python -m yt_tier1_engine ingest --limit 10
 python -m yt_tier1_engine queue
 ```
 
-Configure `GEMINI_API_KEY` and `YOUTUBE_API_KEY` in the process environment.
+The CLI loads a project `.env` file automatically (process environment variables
+take precedence). Configure `GEMINI_API_KEY` and `YOUTUBE_API_KEY` there or in the
+process environment.
 Benchmark-channel ingestion uses the YouTube Data API; feed ingestion can still
 run without a YouTube key. SEC requests require an identifying `SEC_USER_AGENT`
 contact string. Gemini scores candidates 1–10. Ingestion avoids duplicate source

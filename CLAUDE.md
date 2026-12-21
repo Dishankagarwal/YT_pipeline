@@ -36,6 +36,8 @@ approval, or revenue.
     scripts directory is not on `PATH`.
 - The default database path is `data/pipeline.db`; override it with
   `--database <path>` before the subcommand.
+- CLI loads `.env` from the project/environment search path without overriding
+  shell-provided values.
 - Ingestion uses six configured benchmark YouTube handles plus RSS, Hacker News,
   SEC EDGAR, and arXiv feeds; candidates are scored by Gemini and inserted via
   the shared atomic topic/video helper.
@@ -106,6 +108,41 @@ files.
 - Validation: 27 tests pass; SDK Pydantic response-schema construction and CLI
   help pass. Live Gemini execution remains unrun until a user
   configures a key and a discovered topic.
+
+### 2026-12-21 — Load local environment file
+
+- The user had Gemini and SEC environment variable names in `.env`, but the CLI
+  only read process environment variables.
+- Added `python-dotenv` loading at CLI startup with shell values taking precedence.
+- Found and closed an unmatched double quote on the SEC user-agent line without
+  exposing or changing its value.
+- Confirmed `GEMINI_API_KEY` and `SEC_USER_AGENT` load; `YOUTUBE_API_KEY` is not
+  present, so benchmark-channel discovery will be skipped until configured.
+- Validation: 28 tests pass; environment availability was checked without
+  printing secret values. No API calls were made.
+
+### 2026-12-21 — Gemini response schema compatibility
+
+- The user’s live Gemini call rejected Pydantic's `additionalProperties` schema
+  field, so candidate scoring returned no topics.
+- An initial mitigation removed `extra="forbid"` from Gemini response models;
+  the follow-up below replaces it while retaining strict local validation.
+- Added regression checks that outgoing schemas omit unsupported
+  `additionalProperties`.
+- Validation: 29 tests pass; both Gemini schemas construct without the rejected
+  field. No additional live API calls were made.
+
+### 2026-12-21 — Gemini schema compatibility hardening
+
+- Added a shared recursive schema sanitizer and switched scoring and research
+  consolidation to Gemini's `response_json_schema`, stripping both
+  `additionalProperties` and `additional_properties` before requests.
+- Kept `extra="forbid"` on the Pydantic models for strict local
+  `model_validate_json` validation.
+- Verified research Step A uses Google Search grounding without a response
+  schema, while Step B uses a sanitized structured schema without search tools.
+- Validation: `python -m pytest -q` passes 30 tests; SDK schema construction and
+  `git diff --check` pass. No live Gemini calls were made.
 
 ## Next small steps
 

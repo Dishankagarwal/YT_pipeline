@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -5,7 +6,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from yt_tier1_engine.cli import main
+from yt_tier1_engine.cli import _load_environment, main
 
 
 class CliTests(unittest.TestCase):
@@ -16,6 +17,17 @@ class CliTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_environment_loader_reads_dotenv_without_overriding_shell_values(self) -> None:
+        dotenv_path = Path(self.temp_dir.name) / ".env"
+        dotenv_path.write_text(
+            "GEMINI_API_KEY=dotenv-value\nSEC_USER_AGENT=dotenv-contact\n",
+            encoding="utf-8",
+        )
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "shell-value"}, clear=True):
+            _load_environment(dotenv_path)
+            self.assertEqual(os.environ["GEMINI_API_KEY"], "shell-value")
+            self.assertEqual(os.environ["SEC_USER_AGENT"], "dotenv-contact")
 
     def test_add_topic_creates_discovered_video_and_queue_lists_it(self) -> None:
         output = StringIO()

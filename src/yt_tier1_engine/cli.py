@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from dotenv import load_dotenv
+
 from yt_tier1_engine.db import create_topic_video, initialize_database, list_videos
 from yt_tier1_engine.ingest import ingest_topics
 from yt_tier1_engine.research import research_video
@@ -66,7 +68,12 @@ def _validate_topic(title: str, url: str) -> tuple[str, str]:
     return cleaned_title, url.strip()
 
 
+def _load_environment(dotenv_path: Path | None = None) -> None:
+    load_dotenv(dotenv_path=dotenv_path, override=False)
+
+
 def main(argv: list[str] | None = None) -> int:
+    _load_environment()
     args = _build_parser().parse_args(argv)
     try:
         initialize_database(args.database)

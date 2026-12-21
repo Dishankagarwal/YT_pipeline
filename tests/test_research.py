@@ -11,6 +11,7 @@ from yt_tier1_engine.db import (
     initialize_database,
     list_videos,
 )
+from yt_tier1_engine.gemini_schema import gemini_json_schema
 from yt_tier1_engine.research import (
     EvidenceClaim,
     ResearchDossier,
@@ -58,6 +59,18 @@ def dossier_response(source_url: str = "https://example.org/primary") -> str:
 
 
 class ResearchModelTests(unittest.TestCase):
+    def test_gemini_response_schema_omits_unsupported_additional_properties(self) -> None:
+        schema = gemini_json_schema(ResearchDossier)
+        serialized = json.dumps(schema)
+        self.assertNotIn("additionalProperties", serialized)
+        self.assertNotIn("additional_properties", serialized)
+
+    def test_local_pydantic_validation_still_rejects_extra_fields(self) -> None:
+        payload = json.loads(dossier_response())
+        payload["unexpected"] = True
+        with self.assertRaises(ValueError):
+            ResearchDossier.model_validate_json(json.dumps(payload))
+
     def test_claim_requires_uncertainty_when_not_corroborated(self) -> None:
         with self.assertRaisesRegex(ValueError, "uncertainty_flag"):
             EvidenceClaim.model_validate(
@@ -149,7 +162,13 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.assertEqual(list_videos(self.database_path)[0].status, "RESEARCHED")
         self.assertEqual(len(client.models.generate_content.call_args_list), 2)
         first_config = client.models.generate_content.call_args_list[0].kwargs["config"]
+        second_config = client.models.generate_content.call_args_list[1].kwargs["config"]
         self.assertIsNotNone(first_config.tools[0].google_search)
+        self.assertIsNone(first_config.response_schema)
+        self.assertIsNone(first_config.response_json_schema)
+        self.assertIsNone(second_config.tools)
+        self.assertIsNone(second_config.response_schema)
+        self.assertIsNotNone(second_config.response_json_schema)
         client.close.assert_called_once()
 
     @patch("yt_tier1_engine.research.trafilatura.extract", return_value="Extracted text.")

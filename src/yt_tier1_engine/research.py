@@ -16,6 +16,7 @@ from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, model_validator
 import trafilatura
 
 from yt_tier1_engine.db import DiscoveredVideo, get_discovered_video, save_research_dossier
+from yt_tier1_engine.gemini_schema import gemini_json_schema
 from yt_tier1_engine.ingest import USER_AGENT, load_config
 
 
@@ -267,7 +268,7 @@ def research_video(
             ),
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=ResearchDossier,
+                response_json_schema=gemini_json_schema(ResearchDossier),
                 temperature=0.2,
             ),
         )

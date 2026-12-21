@@ -217,6 +217,11 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(
             client.models.generate_content.call_args.kwargs["model"], "test-model"
         )
+        response_schema = client.models.generate_content.call_args.kwargs[
+            "config"
+        ].response_json_schema
+        self.assertNotIn("additionalProperties", json.dumps(response_schema))
+        self.assertNotIn("additional_properties", json.dumps(response_schema))
 
     @patch("yt_tier1_engine.ingest.score_candidates")
     @patch("yt_tier1_engine.ingest.collect_candidates")
