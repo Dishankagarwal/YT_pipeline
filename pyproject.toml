@@ -8,7 +8,16 @@ version = "0.1.0"
 description = "A human-reviewed workflow for researched long-form YouTube videos."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "feedparser>=6.0",
+    "google-genai>=1.0",
+    "pydantic>=2.7",
+    "PyYAML>=6.0",
+    "trafilatura>=2.0",
+]
+
+[project.scripts]
+yt-tier1 = "yt_tier1_engine.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

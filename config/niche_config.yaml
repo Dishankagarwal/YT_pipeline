@@ -1,16 +1,60 @@
 niche:
-  name: "Technology and corporate case studies"
+  name: "Technology, AI, and corporate case studies"
   initial_focus: "Computing, semiconductors, and technology company decisions"
   target_countries: ["US", "GB", "CA", "AU"]
-  default_language: "en-US"
-  target_duration_minutes: [8, 12]
 
-content_mix:
-  evergreen_ratio: 0.7
-  timely_ratio: 0.3
+ingestion:
+  evergreen_ratio: 0.70
+  trending_ratio: 0.30
+  min_tier1_score: 5
+  outlier_lookback_days: 45
+  outlier_multiplier: 3.0
+  median_window_videos: 20
+  minimum_video_length_seconds: 420
+  max_channel_pages: 5
+  hn_story_limit: 20
+  scoring_candidate_limit: 60
 
-publishing:
-  # A starting experiment only; review actual audience data before changing cadence.
-  videos_per_week: 1
-  human_approval_required_before_tts: true
-  human_approval_required_before_scheduling: true
+benchmark_channels:
+  - handle: "@Asianometry"
+    content_horizon: evergreen
+  - handle: "@LogicallyAnswered"
+    content_horizon: evergreen
+  - handle: "@wallstreetmillennial"
+    content_horizon: evergreen
+  - handle: "@aiexplained-official"
+    content_horizon: trending
+  - handle: "@Seytonic"
+    content_horizon: trending
+  - handle: "@companyman114"
+    content_horizon: evergreen
+
+feeds:
+  - name: "SEC EDGAR 10-K filings"
+    type: sec_edgar
+    content_horizon: evergreen
+    url: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=10-K&output=atom"
+  - name: "arXiv AI"
+    type: rss
+    content_horizon: evergreen
+    url: "https://export.arxiv.org/rss/cs.AI"
+  - name: "Hacker News top stories"
+    type: hn
+    content_horizon: trending
+    url: "https://hacker-news.firebaseio.com/v0/topstories.json"
+    item_url_template: "https://hacker-news.firebaseio.com/v0/item/{story_id}.json"
+  - name: "Ars Technica Technology"
+    type: rss
+    content_horizon: trending
+    url: "https://feeds.arstechnica.com/arstechnica/technology-lab"
+  - name: "TechCrunch"
+    type: rss
+    content_horizon: trending
+    url: "https://techcrunch.com/feed/"
+
+models:
+  scoring: "gemini-2.5-flash"
+  research: "gemini-2.5-flash"
+
+research:
+  max_grounded_sources: 5

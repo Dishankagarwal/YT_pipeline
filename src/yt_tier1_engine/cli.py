@@ -1,0 +1,139 @@
+"""Command-line entry point for the local MVP workflow."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from yt_tier1_engine.db import create_topic_video, initialize_database, list_videos
+from yt_tier1_engine.ingest import ingest_topics
+from yt_tier1_engine.research import research_video
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="yt-tier1",
+        description="Discover topics and research them into grounded dossiers.",
+    )
+    parser.add_argument(
+        "--database",
+        type=Path,
+        default=Path("data/pipeline.db"),
+        help="SQLite database path (default: data/pipeline.db)",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    add_topic = commands.add_parser("add-topic", help="Add a topic to the queue")
+    add_topic.add_argument("--title", required=True, help="Topic working title")
+    add_topic.add_argument("--url", required=True, help="Source URL")
+
+    commands.add_parser("queue", help="List queued videos")
+
+    ingest = commands.add_parser(
+        "ingest", help="Fetch and score candidate topics from configured sources"
+    )
+    ingest.add_argument("--limit", type=int, default=10)
+    ingest.add_argument("--config", type=Path, default=Path("config/niche_config.yaml"))
+
+    research = commands.add_parser(
+        "research", help="Research the top discovered topic using Gemini Search grounding"
+    )
+    research.add_argument(
+        "--video-id",
+        type=int,
+        help="Specific discovered video ID (default: highest-scored discovered topic)",
+    )
+    research.add_argument("--config", type=Path, default=Path("config/niche_config.yaml"))
+    research.add_argument("--output-dir", type=Path, default=Path("data/runs"))
+    return parser
+
+
+def _validate_topic(title: str, url: str) -> tuple[str, str]:
+    cleaned_title = title.strip()
+    if not cleaned_title:
+        raise ValueError("Topic title must not be empty.")
+
+    parsed_url = urlsplit(url.strip())
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        raise ValueError("Source URL must be an absolute http:// or https:// URL.")
+    if parsed_url.username or parsed_url.password:
+        raise ValueError("Source URL must not contain embedded credentials.")
+
+    return cleaned_title, url.strip()
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        initialize_database(args.database)
+
+        if args.command == "add-topic":
+            title, url = _validate_topic(args.title, args.url)
+            _, video_id = create_topic_video(args.database, title, url)
+            print(f"Added video #{video_id}: {title} [DISCOVERED]")
+            return 0
+
+        if args.command == "ingest":
+            result = ingest_topics(
+                database_path=args.database,
+                config_path=args.config,
+                gemini_api_key=os.environ.get("GEMINI_API_KEY"),
+                youtube_api_key=os.environ.get("YOUTUBE_API_KEY"),
+                sec_user_agent=os.environ.get("SEC_USER_AGENT"),
+                limit=args.limit,
+            )
+            print(f"Queued {result.queued_count} new topic(s).")
+            for warning in result.warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+            return 0
+
+        if args.command == "research":
+            dossier_path = research_video(
+                database_path=args.database,
+                video_id=args.video_id,
+                config_path=args.config,
+                api_key=os.environ.get("GEMINI_API_KEY"),
+                output_dir=args.output_dir,
+            )
+            print(f"Research complete: {dossier_path}")
+            return 0
+
+        videos = list_videos(args.database)
+        if not videos:
+            print("The video queue is empty.")
+            return 0
+
+        print("ID  STATUS       TOPIC                               SOURCE")
+        for video in videos:
+            print(
+                f"{video.video_id:<3} "
+                f"{video.status:<12} "
+                f"{video.topic_title:<35} "
+                f"{video.source_url}"
+            )
+        return 0
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except LookupError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except sqlite3.IntegrityError as error:
+        if "topics.source_url" in str(error):
+            print("error: a topic with this source URL already exists.", file=sys.stderr)
+            return 2
+        raise
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,116 @@
+# Project context and development log
+
+This file is the durable handoff for work on the YouTube Tier-1 Engine. Update it
+when project scope, implementation status, design decisions, or validation results
+change.
+
+## Product intent
+
+Build a human-reviewed workflow for original, researched, long-form technology
+case-study videos. The intended first area is computing, semiconductors, and
+technology-company decisions. Treat audience, publishing, and monetization
+assumptions as hypotheses; do not imply that automation guarantees reach, policy
+approval, or revenue.
+
+## MVP boundaries
+
+- Start with a single end-to-end video and automated ingestion/research from the
+  updated specification.
+- Keep human approval before paid generation/rendering and before scheduling.
+- No script generation, TTS, rendering, or upload until ingest/research is tested.
+- Use Python 3.11+ and SQLite; prefer the standard library until a dependency is
+  needed by an implemented feature.
+- Keep credentials, generated media, and runtime databases local.
+
+## Current implementation
+
+- Python package: `src/yt_tier1_engine`.
+- SQLite tables for topics and videos, with an explicit video-state transition
+  graph.
+- CLI commands:
+  - `yt-tier1 ingest --limit <count>`
+  - `yt-tier1 queue`
+  - `yt-tier1 research [--video-id <id>]` (defaults to the highest-scored
+    `DISCOVERED` topic)
+  - `python -m yt_tier1_engine` is the portable entry point if the installed
+    scripts directory is not on `PATH`.
+- The default database path is `data/pipeline.db`; override it with
+  `--database <path>` before the subcommand.
+- Ingestion uses six configured benchmark YouTube handles plus RSS, Hacker News,
+  SEC EDGAR, and arXiv feeds; candidates are scored by Gemini and inserted via
+  the shared atomic topic/video helper.
+- Existing topic schemas are migrated additively to store source type, horizon,
+  summary, and relevance score. Duplicate source URLs are skipped.
+- Evergreen/trending queue selection targets the configured ratio and leaves
+  items unqueued, with a warning, if the available candidates cannot satisfy it.
+- Gemini scoring is capped and balanced across both horizons to keep scoring
+  requests bounded and avoid exhausting the candidate budget on one feed type.
+- Research uses Gemini Google Search grounding and trafilatura; Pydantic validates
+  claim-level source/corroboration/uncertainty fields.
+- The structured dossier citations are checked against URLs returned in Gemini's
+  grounding metadata; unsupported URLs abort without advancing state.
+- Successful research persists a JSON dossier and advances its video to
+  `RESEARCHED` atomically.
+- No script generation, media production, or uploads exist yet.
+
+## Development and validation
+
+```powershell
+python -m pip install -e .
+python -m unittest discover -s tests -v
+python -m yt_tier1_engine --help
+```
+
+Keep tests focused on user-visible behavior and state transitions. Run the tests
+and `git diff --check` after code changes. Avoid committing secrets or generated
+files.
+
+## Decisions and known repository-specific notes
+
+- `CLAUDE.md` is the project progress and handoff log; update it in the same
+  change as related code/documentation.
+- `.gitignore` and `.env.example` currently exist locally but are intentionally
+  excluded from Git in this clone's `.git/info/exclude` following the user's
+  request. Do not force-add, modify, or commit them without asking.
+- The repository is connected to `https://github.com/Dishankagarwal/YT_pipeline`
+  on branch `main`.
+- Do not commit or push changes unless the user asks.
+
+## Work log
+
+### 2026-12-21 — Manual topic queue
+
+- Added a CLI to add a manually selected source topic and list queued videos.
+- Topic plus `DISCOVERED` video insertion is one SQLite transaction.
+- Added URL validation and user-facing duplicate-source handling.
+- Added standard-library tests for add/list, empty queue, invalid URL, and duplicate
+  URL behavior.
+- Updated README setup/use instructions. This manual add-topic command remains
+  available for local testing, but automated ingestion is the intended production
+  path.
+- Validation: 8 unit tests pass; module CLI help and empty-queue smoke checks pass.
+
+### 2026-12-21 — Automated ingestion and grounded research
+
+- Added benchmark mining for the six configured YouTube handles using channel
+  uploads, long-form duration filtering, recent-view outliers, and a channel
+  median baseline.
+- Added RSS, Hacker News, SEC EDGAR, and arXiv feed ingestion plus Gemini 1–10
+  Tier-1 relevance scoring and evergreen/trending queue selection.
+- Added Gemini Google Search-grounded research, trafilatura extraction,
+  Pydantic-validated dossiers, grounded-source URL checks, and atomic persistence
+  with `DISCOVERED` -> `RESEARCHED` state progression.
+- Added `ingest` and one-video live `research [--video-id <id>]` CLI commands.
+- Added mocked unit tests for APIs, source parsing, outlier detection, ratio
+  selection, validation, citation enforcement, and state updates.
+- Validation: 27 tests pass; SDK Pydantic response-schema construction and CLI
+  help pass. Live Gemini execution remains unrun until a user
+  configures a key and a discovered topic.
+
+## Next small steps
+
+1. Configure `GEMINI_API_KEY`, `YOUTUBE_API_KEY`, and `SEC_USER_AGENT`, then run
+   `ingest --limit 1` and inspect the queue.
+2. Run one real `research` test for the highest-scored `DISCOVERED` topic and
+   review its dossier and citations.
+3. Review output quality before starting script generation.

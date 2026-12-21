@@ -1,0 +1,137 @@
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from yt_tier1_engine.cli import main
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database_path = Path(self.temp_dir.name) / "pipeline.db"
+        self.common_args = ["--database", str(self.database_path)]
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_add_topic_creates_discovered_video_and_queue_lists_it(self) -> None:
+        output = StringIO()
+        with redirect_stdout(output):
+            result = main(
+                self.common_args
+                + [
+                    "add-topic",
+                    "--title",
+                    "  Semiconductor supply chains  ",
+                    "--url",
+                    "https://example.org/report",
+                ]
+            )
+
+        self.assertEqual(result, 0)
+        self.assertIn("Semiconductor supply chains [DISCOVERED]", output.getvalue())
+
+        output = StringIO()
+        with redirect_stdout(output):
+            result = main(self.common_args + ["queue"])
+
+        self.assertEqual(result, 0)
+        self.assertIn("Semiconductor supply chains", output.getvalue())
+        self.assertIn("https://example.org/report", output.getvalue())
+
+    def test_add_topic_rejects_non_http_source_url(self) -> None:
+        error_output = StringIO()
+        with redirect_stderr(error_output):
+            result = main(
+                self.common_args
+                + ["add-topic", "--title", "Topic", "--url", "not-a-url"]
+            )
+
+        self.assertEqual(result, 2)
+        self.assertIn("absolute http:// or https:// URL", error_output.getvalue())
+
+    def test_add_topic_rejects_duplicate_source_url(self) -> None:
+        args = self.common_args + [
+            "add-topic",
+            "--title",
+            "Topic",
+            "--url",
+            "https://example.org/report",
+        ]
+        self.assertEqual(main(args), 0)
+
+        error_output = StringIO()
+        with redirect_stderr(error_output):
+            result = main(args)
+
+        self.assertEqual(result, 2)
+        self.assertIn("source URL already exists", error_output.getvalue())
+
+    def test_queue_reports_when_empty(self) -> None:
+        output = StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "empty.db"
+            with redirect_stdout(output):
+                result = main(["--database", str(database_path), "queue"])
+
+        self.assertEqual(result, 0)
+        self.assertIn("queue is empty", output.getvalue())
+
+    @patch("yt_tier1_engine.cli.ingest_topics")
+    def test_ingest_command_uses_configured_api_keys(self, ingest_mock) -> None:
+        ingest_mock.return_value.queued_count = 2
+        ingest_mock.return_value.warnings = ()
+        with patch.dict(
+            "os.environ",
+            {
+                "GEMINI_API_KEY": "gemini-test-key",
+                "YOUTUBE_API_KEY": "youtube-test-key",
+                "SEC_USER_AGENT": "Test contact test@example.org",
+            },
+        ), redirect_stdout(StringIO()):
+            result = main(
+                self.common_args
+                + ["ingest", "--limit", "3", "--config", "config/niche_config.yaml"]
+            )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            ingest_mock.call_args.kwargs["gemini_api_key"], "gemini-test-key"
+        )
+        self.assertEqual(
+            ingest_mock.call_args.kwargs["youtube_api_key"], "youtube-test-key"
+        )
+
+    @patch("yt_tier1_engine.cli.research_video")
+    def test_research_command_invokes_one_live_research_run(self, research_mock) -> None:
+        dossier_path = Path(self.temp_dir.name) / "dossier.json"
+        research_mock.return_value = dossier_path
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "gemini-test-key"}):
+            output = StringIO()
+            with redirect_stdout(output):
+                result = main(
+                    self.common_args
+                    + [
+                        "research",
+                        "--video-id",
+                        "42",
+                        "--config",
+                        "config/niche_config.yaml",
+                        "--output-dir",
+                        str(self.temp_dir.name),
+                    ]
+                )
+
+        self.assertEqual(result, 0)
+        self.assertIn(str(dossier_path), output.getvalue())
+        self.assertEqual(research_mock.call_args.kwargs["video_id"], 42)
+        self.assertEqual(
+            research_mock.call_args.kwargs["api_key"], "gemini-test-key"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
