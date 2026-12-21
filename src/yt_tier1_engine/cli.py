@@ -7,7 +7,6 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -15,6 +14,7 @@ from yt_tier1_engine.db import create_topic_video, initialize_database, list_vid
 from yt_tier1_engine.ingest import ingest_topics
 from yt_tier1_engine.research import research_video
 from yt_tier1_engine.script_gen import generate_script
+from yt_tier1_engine.validation import validate_topic
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -69,21 +69,14 @@ def _build_parser() -> argparse.ArgumentParser:
         default=Path("data/weekly_feedback.md"),
         help="Optional analytics feedback file",
     )
+
+    dashboard = commands.add_parser(
+        "dashboard", help="Run the local topic and video review dashboard"
+    )
+    dashboard.add_argument("--config", type=Path, default=Path("config/niche_config.yaml"))
+    dashboard.add_argument("--output-dir", type=Path, default=Path("data/runs"))
+    dashboard.add_argument("--port", type=int, default=8765)
     return parser
-
-
-def _validate_topic(title: str, url: str) -> tuple[str, str]:
-    cleaned_title = title.strip()
-    if not cleaned_title:
-        raise ValueError("Topic title must not be empty.")
-
-    parsed_url = urlsplit(url.strip())
-    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
-        raise ValueError("Source URL must be an absolute http:// or https:// URL.")
-    if parsed_url.username or parsed_url.password:
-        raise ValueError("Source URL must not contain embedded credentials.")
-
-    return cleaned_title, url.strip()
 
 
 def _load_environment(dotenv_path: Path | None = None) -> None:
@@ -97,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         initialize_database(args.database)
 
         if args.command == "add-topic":
-            title, url = _validate_topic(args.title, args.url)
+            title, url = validate_topic(args.title, args.url)
             _, video_id = create_topic_video(args.database, title, url)
             print(f"Added video #{video_id}: {title} [DISCOVERED]")
             return 0
@@ -137,6 +130,17 @@ def main(argv: list[str] | None = None) -> int:
                 weekly_feedback_path=args.feedback,
             )
             print(f"Script package complete: {script_path}")
+            return 0
+
+        if args.command == "dashboard":
+            from yt_tier1_engine.dashboard import serve_dashboard
+
+            serve_dashboard(
+                database_path=args.database,
+                config_path=args.config,
+                output_dir=args.output_dir,
+                port=args.port,
+            )
             return 0
 
         videos = list_videos(args.database)

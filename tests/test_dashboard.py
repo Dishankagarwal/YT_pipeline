@@ -1,0 +1,209 @@
+import json
+import tempfile
+import threading
+import time
+import unittest
+from functools import partial
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from unittest.mock import patch
+
+from yt_tier1_engine.dashboard import DashboardHandler, DashboardState, JobManager
+from yt_tier1_engine.db import (
+    create_topic_video,
+    get_dashboard_video,
+    initialize_database,
+    transition_video,
+)
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database_path = Path(self.temp_dir.name) / "pipeline.db"
+        initialize_database(self.database_path)
+        self.topic_id, self.video_id = create_topic_video(
+            self.database_path,
+            "Example technology story",
+            "https://example.org/story",
+        )
+        self.jobs = JobManager()
+        state = DashboardState(
+            database_path=self.database_path,
+            config_path=Path("config/niche_config.yaml"),
+            output_dir=Path(self.temp_dir.name) / "runs",
+            jobs=self.jobs,
+        )
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            partial(DashboardHandler, state=state),
+        )
+        self.server_thread = threading.Thread(
+            target=self.server.serve_forever,
+            daemon=True,
+        )
+        self.server_thread.start()
+        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.server_thread.join(timeout=2)
+        self.jobs.close()
+        self.temp_dir.cleanup()
+
+    def _request(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict | None = None,
+        local_origin: bool = True,
+    ) -> tuple[int, dict | str, dict[str, str]]:
+        headers = {}
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode("utf-8")
+        if method == "POST" and local_origin:
+            headers["Origin"] = self.base_url
+            headers["X-Requested-With"] = "YT-Tier1-Dashboard"
+        request = Request(
+            self.base_url + path,
+            data=body,
+            headers=headers,
+            method=method,
+        )
+        try:
+            response = urlopen(request, timeout=3)
+        except HTTPError as error:
+            response = error
+        raw_body = response.read().decode("utf-8")
+        content_type = response.headers.get("Content-Type", "")
+        parsed_body = json.loads(raw_body) if "application/json" in content_type else raw_body
+        return response.status, parsed_body, dict(response.headers.items())
+
+    def test_dashboard_assets_and_overview_are_served(self) -> None:
+        status, page, headers = self._request("/")
+        self.assertEqual(status, 200)
+        self.assertIn("Production dashboard", page)
+        self.assertIn("Content-Security-Policy", headers)
+
+        status, overview, _ = self._request("/api/overview")
+        self.assertEqual(status, 200)
+        self.assertEqual(overview["total"], 1)
+        self.assertEqual(overview["videos"][0]["video_id"], self.video_id)
+
+    def test_write_requires_same_origin_and_validates_topic(self) -> None:
+        status, response, _ = self._request(
+            "/api/topics",
+            method="POST",
+            payload={"title": "External origin", "url": "https://example.org/new"},
+            local_origin=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("origin required", response["error"])
+
+        status, response, _ = self._request(
+            "/api/topics",
+            method="POST",
+            payload={"title": "Bad URL", "url": "javascript:alert(1)"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("absolute http", response["error"])
+
+        status, created, _ = self._request(
+            "/api/topics",
+            method="POST",
+            payload={
+                "title": "  A new investigation  ",
+                "url": "https://example.org/new",
+                "content_horizon": "trending",
+            },
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(created["status"], "DISCOVERED")
+        video = get_dashboard_video(self.database_path, created["video_id"])
+        self.assertEqual(video.topic_title, "A new investigation")
+        self.assertEqual(video.content_horizon, "trending")
+
+    def test_script_approval_requires_packaged_status(self) -> None:
+        status, response, _ = self._request(
+            f"/api/videos/{self.video_id}/approve-script",
+            method="POST",
+            payload={},
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("Only PACKAGED", response["error"])
+
+        transition_video(self.database_path, self.video_id, "RESEARCHED")
+        transition_video(self.database_path, self.video_id, "PACKAGED")
+        status, response, _ = self._request(
+            f"/api/videos/{self.video_id}/approve-script",
+            method="POST",
+            payload={},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(response["status"], "SCRIPT_APPROVED")
+
+    def test_workflow_action_rejects_video_in_wrong_state(self) -> None:
+        transition_video(self.database_path, self.video_id, "RESEARCHED")
+        status, response, _ = self._request(
+            f"/api/videos/{self.video_id}/research",
+            method="POST",
+            payload={},
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("requires DISCOVERED status", response["error"])
+        self.assertEqual(self.jobs.list(), [])
+
+    def test_manual_topic_duplicate_is_reported_as_conflict(self) -> None:
+        status, response, _ = self._request(
+            "/api/topics",
+            method="POST",
+            payload={
+                "title": "Duplicate topic",
+                "url": "https://example.org/story",
+            },
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("already exists", response["error"])
+
+    def test_credentials_report_presence_without_exposing_values(self) -> None:
+        secret = "never-return-this-key"
+        with patch.dict("os.environ", {"GEMINI_API_KEY": secret}, clear=True):
+            status, overview, _ = self._request("/api/overview")
+        self.assertEqual(status, 200)
+        self.assertTrue(overview["credentials"]["gemini"])
+        self.assertNotIn(secret, json.dumps(overview))
+
+    def test_background_jobs_retain_success_and_failure_status(self) -> None:
+        completed = threading.Event()
+        success_job = self.jobs.submit("test", None, lambda: {"queued_count": 2})
+        for _ in range(100):
+            success_job = self.jobs.get(success_job["job_id"])
+            if success_job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(success_job["status"], "succeeded")
+        self.assertEqual(success_job["result"]["queued_count"], 2)
+
+        def fail() -> None:
+            completed.set()
+            raise RuntimeError("expected test failure")
+
+        failed_job = self.jobs.submit("failure-test", None, fail)
+        self.assertTrue(completed.wait(timeout=2))
+        for _ in range(100):
+            failed_job = self.jobs.get(failed_job["job_id"])
+            if failed_job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(failed_job["status"], "failed")
+        self.assertIn("expected test failure", failed_job["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

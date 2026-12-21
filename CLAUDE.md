@@ -68,7 +68,12 @@ approval, or revenue.
   pass, persists `script.json` and advances `RESEARCHED` -> `PACKAGED`.
 - Script scenes cite dossier claim references; chart specs and description
   sources are copied from the dossier. Generated scripts remain unapproved.
-- TTS, media production, human approval UI, and uploads are not implemented yet.
+- A local Python-served dashboard supports topic submission, workflow metrics,
+  background ingest/research/draft jobs, dossier/script review, and explicit
+  `PACKAGED` -> `SCRIPT_APPROVED` human approval.
+- Dashboard binds to `127.0.0.1`, exposes only credential presence, checks
+  same-origin writes, and does not start rendering or publishing.
+- TTS, media production, quality checks, and uploads are not implemented yet.
 
 ## Development and validation
 
@@ -76,6 +81,7 @@ approval, or revenue.
 python -m pip install -e .
 python -m unittest discover -s tests -v
 python -m yt_tier1_engine --help
+python -m yt_tier1_engine dashboard --help
 ```
 
 Keep tests focused on user-visible behavior and state transitions. Run the tests
@@ -205,9 +211,21 @@ files.
 - Validation: `python -m pytest -q` passes 42 tests; root and `draft` CLI help
   smoke checks and `git diff --check` pass. No live API calls were made.
 
+### 2026-12-22 — Local workflow dashboard
+
+- Added a Python-served local dashboard for pipeline counts, topic submission,
+  status-filtered queue, dossier/script review, and recent background jobs.
+- Added dashboard actions for ingestion, grounded research, script drafting, and
+  explicit script approval; approval does not start rendering or publishing.
+- Dashboard binds to loopback, uses same-origin checks for writes, reports only
+  credential presence, and renders model-produced content as text.
+- Added CLI `dashboard` command and packaged static assets. Updated README setup.
+- Validation: `python -m pytest -q` passes 49 tests; dashboard JavaScript syntax,
+  CLI help, and `git diff --check` pass. No live API calls were made.
+
 ## Next small steps
 
 1. Complete one live research run after Gemini and Search grounding quotas are
    available; review the dossier and citations.
 2. Run `draft --video-id <id>` on an approved dossier and assess script quality.
-3. Build the Gate 1 human approval flow before implementing TTS.
+3. Implement TTS, rendering, and quality checks behind the Gate 1 approval flow.

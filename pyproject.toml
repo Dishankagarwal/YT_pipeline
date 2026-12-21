@@ -22,3 +22,6 @@ yt-tier1 = "yt_tier1_engine.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+yt_tier1_engine = ["dashboard_static/*"]

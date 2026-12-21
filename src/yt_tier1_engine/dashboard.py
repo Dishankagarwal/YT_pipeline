@@ -1,0 +1,449 @@
+"""Local-only HTTP dashboard for the topic and video workflow."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from yt_tier1_engine.db import (
+    VIDEO_STATES,
+    create_topic_video,
+    get_dashboard_video,
+    get_research_dossier,
+    get_script_package,
+    initialize_database,
+    list_dashboard_videos,
+    transition_video,
+)
+from yt_tier1_engine.ingest import IngestResult, ingest_topics
+from yt_tier1_engine.research import research_video
+from yt_tier1_engine.script_gen import generate_script
+from yt_tier1_engine.validation import validate_topic
+
+LOGGER = logging.getLogger(__name__)
+STATIC_DIRECTORY = Path(__file__).with_name("dashboard_static")
+MAX_REQUEST_BYTES = 32_768
+MAX_INGEST_LIMIT = 25
+WRITE_HEADER = "YT-Tier1-Dashboard"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _serialize_result(result: Any) -> Any:
+    if isinstance(result, Path):
+        return {"path": str(result)}
+    if hasattr(result, "__dataclass_fields__"):
+        return asdict(result)
+    if isinstance(result, (str, int, float, bool, list, dict)) or result is None:
+        return result
+    return str(result)
+
+
+class JobManager:
+    def __init__(self) -> None:
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="yt-tier1-job",
+        )
+
+    def submit(
+        self,
+        operation: str,
+        video_id: int | None,
+        action: Callable[[], Any],
+    ) -> dict[str, Any]:
+        with self._lock:
+            if any(
+                job["operation"] == operation
+                and job["video_id"] == video_id
+                and job["status"] in {"queued", "running"}
+                for job in self._jobs.values()
+            ):
+                raise RuntimeError(f"A {operation} job is already active.")
+            job_id = uuid.uuid4().hex
+            self._jobs[job_id] = {
+                "job_id": job_id,
+                "operation": operation,
+                "video_id": video_id,
+                "status": "queued",
+                "created_at": _utc_now(),
+                "started_at": None,
+                "completed_at": None,
+                "result": None,
+                "error": None,
+            }
+        self._executor.submit(self._run, job_id, action)
+        return self.get(job_id)
+
+    def _run(self, job_id: str, action: Callable[[], Any]) -> None:
+        self._update(
+            job_id,
+            status="running",
+            started_at=_utc_now(),
+        )
+        try:
+            result = _serialize_result(action())
+        except Exception as error:
+            error_text = f"{type(error).__name__}: {error}"
+            LOGGER.error("Dashboard job %s failed: %s", job_id, error_text)
+            self._update(
+                job_id,
+                status="failed",
+                completed_at=_utc_now(),
+                error=error_text,
+            )
+        else:
+            self._update(
+                job_id,
+                status="succeeded",
+                completed_at=_utc_now(),
+                result=result,
+            )
+
+    def _update(self, job_id: str, **changes: Any) -> None:
+        with self._lock:
+            self._jobs[job_id].update(changes)
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return None if job is None else dict(job)
+
+    def list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            jobs = [dict(job) for job in self._jobs.values()]
+        return sorted(jobs, key=lambda job: job["created_at"], reverse=True)[:50]
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=True)
+
+
+@dataclass
+class DashboardState:
+    database_path: Path
+    config_path: Path
+    output_dir: Path
+    jobs: JobManager
+
+
+def _overview(state: DashboardState) -> dict[str, Any]:
+    videos = list_dashboard_videos(state.database_path)
+    counts = {status: 0 for status in VIDEO_STATES}
+    for video in videos:
+        counts[video.status] = counts.get(video.status, 0) + 1
+    return {
+        "videos": [video._asdict() for video in videos],
+        "counts": counts,
+        "total": len(videos),
+        "credentials": {
+            "gemini": bool(os.environ.get("GEMINI_API_KEY")),
+            "youtube": bool(os.environ.get("YOUTUBE_API_KEY")),
+            "sec_user_agent": bool(os.environ.get("SEC_USER_AGENT")),
+        },
+        "jobs": state.jobs.list(),
+    }
+
+
+def _video_detail(state: DashboardState, video_id: int) -> dict[str, Any] | None:
+    video = get_dashboard_video(state.database_path, video_id)
+    if video is None:
+        return None
+    dossier_json = get_research_dossier(state.database_path, video_id)
+    script_json = get_script_package(state.database_path, video_id)
+    return {
+        **video._asdict(),
+        "dossier": None if dossier_json is None else json.loads(dossier_json),
+        "script": None if script_json is None else json.loads(script_json),
+    }
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    server_version = "YT-Tier1-Dashboard"
+
+    def __init__(self, *args: Any, state: DashboardState, **kwargs: Any) -> None:
+        self.state = state
+        super().__init__(*args, **kwargs)
+
+    def _send(self, status: int, content_type: str, body: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; connect-src 'self'; script-src 'self'; "
+            "style-src 'self'; img-src 'self' data:; object-src 'none'; "
+            "base-uri 'none'; frame-ancestors 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, status: int, value: Any) -> None:
+        self._send(
+            status,
+            "application/json; charset=utf-8",
+            json.dumps(value, ensure_ascii=False).encode("utf-8"),
+        )
+
+    def _static_file(self, name: str) -> None:
+        allowed = {
+            "index.html": "text/html; charset=utf-8",
+            "app.js": "text/javascript; charset=utf-8",
+            "styles.css": "text/css; charset=utf-8",
+        }
+        content_type = allowed.get(name)
+        if content_type is None:
+            self._send_json(404, {"error": "Not found."})
+            return
+        try:
+            content = (STATIC_DIRECTORY / name).read_bytes()
+        except OSError as error:
+            self._send_json(500, {"error": f"Unable to read dashboard assets: {error}"})
+            return
+        self._send(200, content_type, content)
+
+    def do_GET(self) -> None:
+        path = urlsplit(self.path).path
+        if path == "/":
+            self._static_file("index.html")
+            return
+        if path in {"/app.js", "/styles.css"}:
+            self._static_file(path.lstrip("/"))
+            return
+        try:
+            if path == "/api/overview":
+                self._send_json(200, _overview(self.state))
+                return
+            if path == "/api/jobs":
+                self._send_json(200, {"jobs": self.state.jobs.list()})
+                return
+            match = re.fullmatch(r"/api/videos/(\d+)", path)
+            if match:
+                detail = _video_detail(self.state, int(match.group(1)))
+                if detail is None:
+                    self._send_json(404, {"error": "Video not found."})
+                    return
+                self._send_json(200, detail)
+                return
+        except (json.JSONDecodeError, sqlite3.Error, OSError) as error:
+            self._send_json(500, {"error": str(error)})
+            return
+        self._send_json(404, {"error": "Not found."})
+
+    def _read_json(self) -> dict[str, Any]:
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+            raise ValueError("Content-Type must be application/json.")
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as error:
+            raise ValueError("Invalid Content-Length.") from error
+        if content_length < 1 or content_length > MAX_REQUEST_BYTES:
+            raise ValueError("Request body must be between 1 and 32768 bytes.")
+        payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object.")
+        return payload
+
+    def _require_local_origin(self) -> bool:
+        expected_origin = f"http://127.0.0.1:{self.server.server_port}"
+        if (
+            self.headers.get("Origin") != expected_origin
+            or self.headers.get("X-Requested-With") != WRITE_HEADER
+        ):
+            self._send_json(403, {"error": "Local dashboard origin required."})
+            return False
+        return True
+
+    def _submit_ingest(self, limit: int) -> dict[str, Any]:
+        def action() -> IngestResult:
+            return ingest_topics(
+                database_path=self.state.database_path,
+                config_path=self.state.config_path,
+                gemini_api_key=os.environ.get("GEMINI_API_KEY"),
+                youtube_api_key=os.environ.get("YOUTUBE_API_KEY"),
+                sec_user_agent=os.environ.get("SEC_USER_AGENT"),
+                limit=limit,
+            )
+
+        return self.state.jobs.submit("ingest", None, action)
+
+    def _submit_video_job(self, operation: str, video_id: int) -> dict[str, Any]:
+        if operation == "research":
+            action = lambda: research_video(
+                database_path=self.state.database_path,
+                video_id=video_id,
+                config_path=self.state.config_path,
+                api_key=os.environ.get("GEMINI_API_KEY"),
+                output_dir=self.state.output_dir,
+            )
+        else:
+            action = lambda: generate_script(
+                database_path=self.state.database_path,
+                video_id=video_id,
+                config_path=self.state.config_path,
+                api_key=os.environ.get("GEMINI_API_KEY"),
+                output_dir=self.state.output_dir,
+            )
+        return self.state.jobs.submit(operation, video_id, action)
+
+    def do_POST(self) -> None:
+        if not self._require_local_origin():
+            return
+        path = urlsplit(self.path).path
+        try:
+            payload = self._read_json()
+            if path == "/api/topics":
+                title = payload.get("title", "")
+                url = payload.get("url", "")
+                if not isinstance(title, str) or not isinstance(url, str):
+                    raise ValueError("Topic title and source URL must be strings.")
+                title, url = validate_topic(
+                    title,
+                    url,
+                )
+                if len(title) > 250:
+                    raise ValueError("Topic title must be 250 characters or fewer.")
+                summary = payload.get("summary", "")
+                if not isinstance(summary, str) or len(summary) > 5000:
+                    raise ValueError("Summary must be a string of 5000 characters or fewer.")
+                horizon = payload.get("content_horizon", "evergreen")
+                if not isinstance(horizon, str) or horizon not in {"evergreen", "trending"}:
+                    raise ValueError("Content horizon must be evergreen or trending.")
+                topic_id, video_id = create_topic_video(
+                    self.state.database_path,
+                    title,
+                    url,
+                    source_type="manual",
+                    raw_summary=summary,
+                    content_horizon=horizon,
+                )
+                self._send_json(
+                    201,
+                    {"topic_id": topic_id, "video_id": video_id, "status": "DISCOVERED"},
+                )
+                return
+
+            if path == "/api/actions/ingest":
+                limit = payload.get("limit", 10)
+                if isinstance(limit, bool) or not isinstance(limit, int):
+                    raise ValueError("Ingest limit must be an integer.")
+                if not 1 <= limit <= MAX_INGEST_LIMIT:
+                    raise ValueError(
+                        f"Ingest limit must be between 1 and {MAX_INGEST_LIMIT}."
+                    )
+                self._send_json(202, {"job": self._submit_ingest(limit)})
+                return
+
+            match = re.fullmatch(r"/api/videos/(\d+)/(research|draft|approve-script)", path)
+            if match:
+                video_id = int(match.group(1))
+                operation = match.group(2)
+                video = get_dashboard_video(self.state.database_path, video_id)
+                if video is None:
+                    self._send_json(404, {"error": "Video not found."})
+                    return
+                if operation in {"research", "draft"}:
+                    expected_status = (
+                        "DISCOVERED" if operation == "research" else "RESEARCHED"
+                    )
+                    if video.status != expected_status:
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    f"{operation.capitalize()} requires "
+                                    f"{expected_status} status; this video is "
+                                    f"{video.status}."
+                                )
+                            },
+                        )
+                        return
+                    self._send_json(
+                        202,
+                        {"job": self._submit_video_job(operation, video_id)},
+                    )
+                    return
+                if video.status != "PACKAGED":
+                    self._send_json(
+                        409,
+                        {"error": "Only PACKAGED scripts can be approved."},
+                    )
+                    return
+                transition_video(
+                    self.state.database_path,
+                    video_id,
+                    "SCRIPT_APPROVED",
+                )
+                self._send_json(
+                    200,
+                    {"video_id": video_id, "status": "SCRIPT_APPROVED"},
+                )
+                return
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        except LookupError as error:
+            self._send_json(404, {"error": str(error)})
+            return
+        except RuntimeError as error:
+            self._send_json(409, {"error": str(error)})
+            return
+        except sqlite3.IntegrityError as error:
+            if "topics.source_url" in str(error):
+                self._send_json(409, {"error": "A topic with this source URL already exists."})
+                return
+            self._send_json(500, {"error": f"Database operation failed: {error}"})
+            return
+        except sqlite3.Error as error:
+            self._send_json(500, {"error": f"Database operation failed: {error}"})
+            return
+        self._send_json(404, {"error": "Not found."})
+
+    def log_message(self, format: str, *args: Any) -> None:
+        LOGGER.info("Dashboard %s - %s", self.address_string(), format % args)
+
+
+def serve_dashboard(
+    *,
+    database_path: str | Path,
+    config_path: str | Path,
+    output_dir: str | Path,
+    port: int = 8765,
+) -> None:
+    if not 1 <= port <= 65535:
+        raise ValueError("Dashboard port must be between 1 and 65535.")
+    initialize_database(database_path)
+    state = DashboardState(
+        database_path=Path(database_path),
+        config_path=Path(config_path),
+        output_dir=Path(output_dir),
+        jobs=JobManager(),
+    )
+    handler = partial(DashboardHandler, state=state)
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    print(f"Dashboard running locally at http://127.0.0.1:{port} (Ctrl+C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nDashboard stopped.")
+    finally:
+        server.server_close()
+        state.jobs.close()

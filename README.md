@@ -13,7 +13,8 @@ The initial foundation includes:
 - Topic ingestion from configured YouTube benchmarks and free feeds.
 - Gemini-grounded research with source-linked, Pydantic-validated dossiers.
 - Packaging-first, dossier-grounded script drafts with claim-linked scenes.
-- A CLI for one-topic research runs and queue inspection.
+- A CLI and local browser dashboard for topic submission, workflow actions, and
+  dossier/script review.
 - A local test suite using Python's standard library.
 
 TTS, media production, uploads, and analytics are not implemented yet. Research
@@ -96,14 +97,34 @@ chronological, and comparison styles. Optional `data/weekly_feedback.md` informs
 future drafts.
 
 The output is `data/runs/<video-id>/script.json`; the database advances to
-`PACKAGED`, not `SCRIPT_APPROVED`. Review the draft before building the separate
-human-approval gate. This command does not start TTS or rendering.
+`PACKAGED`, not `SCRIPT_APPROVED`. Review and approve it in the local dashboard
+before any future rendering workflow. This command does not start TTS or rendering.
+
+## Local dashboard
+
+```powershell
+python -m yt_tier1_engine dashboard
+```
+
+Open the printed `127.0.0.1` address in your browser. The dashboard shows pipeline
+counts, credentials as configured/not configured (never their values), queued
+and completed local jobs, and topic details. Add a source manually or run
+automated discovery, review grounded dossiers and script packages, and approve a
+packaged script after human review. Research and script generation run as
+background jobs so the page remains responsive. Approval only advances the
+workflow to `SCRIPT_APPROVED`; it does not start rendering or publishing.
+
+The server binds only to loopback, uses same-origin checks for write requests,
+and does not enable CORS. Use `--port` to select another local port, or
+`--database`, `--config`, and `--output-dir` before the `dashboard` subcommand to
+choose local data paths.
 
 ## Initial development order
 
 1. Validate ingestion and grounded research when project quotas are available.
 2. Review a dossier and a generated script package for quality.
-3. Implement the pre-TTS human approval step.
+3. Implement TTS, rendering, and quality checks behind the dashboard's approval
+   gate.
 4. Produce and review one complete local video before automating uploads.
 
 The channel focus and publishing assumptions in `config/niche_config.yaml` are

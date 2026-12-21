@@ -45,6 +45,18 @@ class VideoQueueItem(NamedTuple):
     created_at: str
 
 
+class DashboardVideo(NamedTuple):
+    video_id: int
+    topic_title: str
+    source_url: str
+    source_type: str
+    content_horizon: str
+    relevance_score: float | None
+    status: str
+    created_at: str
+    updated_at: str
+
+
 class DiscoveredVideo(NamedTuple):
     video_id: int
     topic_title: str
@@ -361,6 +373,56 @@ def list_videos(database_path: str | Path) -> list[VideoQueueItem]:
         )
         for row in rows
     ]
+
+
+def list_dashboard_videos(database_path: str | Path) -> list[DashboardVideo]:
+    with _connect(database_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT videos.id AS video_id, topics.source_title, topics.source_url,
+                   topics.source_type, topics.content_horizon,
+                   topics.tier1_relevance_score, videos.status,
+                   videos.created_at, videos.updated_at
+            FROM videos
+            JOIN topics ON topics.id = videos.topic_id
+            ORDER BY videos.updated_at DESC, videos.id DESC
+            """
+        ).fetchall()
+    return [_dashboard_video_from_row(row) for row in rows]
+
+
+def _dashboard_video_from_row(row: sqlite3.Row) -> DashboardVideo:
+    return DashboardVideo(
+        video_id=row["video_id"],
+        topic_title=row["source_title"],
+        source_url=row["source_url"],
+        source_type=row["source_type"],
+        content_horizon=row["content_horizon"],
+        relevance_score=row["tier1_relevance_score"],
+        status=row["status"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def get_dashboard_video(
+    database_path: str | Path,
+    video_id: int,
+) -> DashboardVideo | None:
+    with _connect(database_path) as connection:
+        row = connection.execute(
+            """
+            SELECT videos.id AS video_id, topics.source_title, topics.source_url,
+                   topics.source_type, topics.content_horizon,
+                   topics.tier1_relevance_score, videos.status,
+                   videos.created_at, videos.updated_at
+            FROM videos
+            JOIN topics ON topics.id = videos.topic_id
+            WHERE videos.id = ?
+            """,
+            (video_id,),
+        ).fetchone()
+    return None if row is None else _dashboard_video_from_row(row)
 
 
 def save_research_dossier(
