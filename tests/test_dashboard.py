@@ -113,6 +113,8 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Draft with uncorroborated facts", app_script)
         self.assertIn("Gate 1 fact-check required", app_script)
         self.assertIn("Build 1080p video", app_script)
+        self.assertIn("Retry task", app_script)
+        self.assertIn("/api/jobs/", app_script)
 
         status, overview, _ = self._request("/api/overview")
         self.assertEqual(status, 200)
@@ -303,6 +305,8 @@ class DashboardTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(success_job["status"], "succeeded")
         self.assertEqual(success_job["result"]["queued_count"], 2)
+        with self.assertRaisesRegex(RuntimeError, "Only failed jobs"):
+            self.jobs.retry(success_job["job_id"])
 
         def fail() -> None:
             completed.set()
@@ -317,6 +321,45 @@ class DashboardTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(failed_job["status"], "failed")
         self.assertIn("expected test failure", failed_job["error"])
+
+    def test_failed_job_can_be_retried_with_the_same_operation_and_video(self) -> None:
+        attempts = 0
+
+        def fail_once():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("temporary service error")
+            return {"attempt": attempts}
+
+        failed_job = self.jobs.submit("draft", self.video_id, fail_once)
+        for _ in range(100):
+            failed_job = self.jobs.get(failed_job["job_id"])
+            if failed_job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(failed_job["status"], "failed")
+        self.assertTrue(failed_job["retryable"])
+
+        status, response, _ = self._request(
+            f"/api/jobs/{failed_job['job_id']}/retry",
+            method="POST",
+            payload={},
+        )
+
+        self.assertEqual(status, 202)
+        retried_job = response["job"]
+        self.assertEqual(retried_job["retry_of"], failed_job["job_id"])
+        self.assertEqual(retried_job["operation"], failed_job["operation"])
+        self.assertEqual(retried_job["video_id"], self.video_id)
+        self.assertFalse(self.jobs.get(failed_job["job_id"])["retryable"])
+        for _ in range(100):
+            retried_job = self.jobs.get(retried_job["job_id"])
+            if retried_job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(retried_job["status"], "succeeded")
+        self.assertEqual(retried_job["result"], {"attempt": 2})
 
 
 if __name__ == "__main__":

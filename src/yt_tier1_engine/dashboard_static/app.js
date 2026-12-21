@@ -209,8 +209,33 @@ function renderJobs(jobs) {
     } else if (job.result && job.result.path) {
       row.append(node("p", "job-message", `Saved: ${job.result.path}`));
     }
+    if (job.status === "failed" && job.retryable) {
+      const actions = node("div", "job-actions");
+      const retryButton = node("button", "button button-secondary retry-button", "Retry task");
+      retryButton.type = "button";
+      retryButton.addEventListener("click", () => retryJob(job, retryButton));
+      actions.append(retryButton);
+      row.append(actions);
+    }
     list.append(row);
   });
+}
+
+async function retryJob(job, button) {
+  button.disabled = true;
+  button.textContent = "Retrying…";
+  try {
+    const response = await request(`/api/jobs/${encodeURIComponent(job.job_id)}/retry`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    showToast(`${response.job.operation} retry queued.`);
+    await loadOverview();
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = "Retry task";
+    showToast(error.message, true);
+  }
 }
 
 function updateCredentials(credentials) {

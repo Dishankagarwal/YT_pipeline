@@ -494,6 +494,8 @@ h1 {
 .job-status.succeeded { color: var(--accent); }
 .job-status.failed { color: var(--danger); }
 .job-time, .job-message { margin: 6px 0 0; color: #89968b; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.job-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.retry-button { min-height: 32px; padding: 0 12px; font-size: 10px; }
 .count-pill { border: 1px solid #46543e; border-radius: 20px; padding: 5px 9px; color: #d3e6ab; background: #293323; font-size: 9px; font-weight: 650; white-space: nowrap; }
 .private-note { display: inline-flex; align-items: center; gap: 7px; color: #a7b3a7; font-size: 9px; white-space: nowrap; }
 .settings-panel .panel-intro { margin: -3px 0 12px; }

@@ -62,6 +62,7 @@ def _serialize_result(result: Any) -> Any:
 class JobManager:
     def __init__(self) -> None:
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._actions: dict[str, Callable[[], Any]] = {}
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(
             max_workers=1,
@@ -73,6 +74,8 @@ class JobManager:
         operation: str,
         video_id: int | None,
         action: Callable[[], Any],
+        *,
+        retry_of: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if any(
@@ -87,6 +90,8 @@ class JobManager:
                 "job_id": job_id,
                 "operation": operation,
                 "video_id": video_id,
+                "retry_of": retry_of,
+                "retryable": True,
                 "status": "queued",
                 "created_at": _utc_now(),
                 "started_at": None,
@@ -94,6 +99,7 @@ class JobManager:
                 "result": None,
                 "error": None,
             }
+            self._actions[job_id] = action
         self._executor.submit(self._run, job_id, action)
         return self.get(job_id)
 
@@ -120,7 +126,10 @@ class JobManager:
                 status="succeeded",
                 completed_at=_utc_now(),
                 result=result,
+                retryable=False,
             )
+            with self._lock:
+                self._actions.pop(job_id, None)
 
     def _update(self, job_id: str, **changes: Any) -> None:
         with self._lock:
@@ -135,6 +144,33 @@ class JobManager:
         with self._lock:
             jobs = [dict(job) for job in self._jobs.values()]
         return sorted(jobs, key=lambda job: job["created_at"], reverse=True)[:50]
+
+    def retry(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise LookupError(f"Job {job_id} was not found.")
+            if job["status"] != "failed":
+                raise RuntimeError("Only failed jobs can be retried.")
+            if not job["retryable"]:
+                raise RuntimeError("This failed job has already been retried.")
+            action = self._actions.get(job_id)
+            if action is None:
+                raise RuntimeError("This job is no longer available for retry.")
+            operation = job["operation"]
+            video_id = job["video_id"]
+            job["retryable"] = False
+        try:
+            return self.submit(
+                operation,
+                video_id,
+                action,
+                retry_of=job_id,
+            )
+        except RuntimeError:
+            with self._lock:
+                job["retryable"] = True
+            raise
 
     def close(self) -> None:
         self._executor.shutdown(wait=True)
@@ -442,6 +478,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         try:
             payload = self._read_json()
+            retry_match = re.fullmatch(r"/api/jobs/([a-f0-9]{32})/retry", path)
+            if retry_match:
+                self._send_json(
+                    202,
+                    {"job": self.state.jobs.retry(retry_match.group(1))},
+                )
+                return
+
             if path == "/api/topics":
                 title = payload.get("title", "")
                 url = payload.get("url", "")

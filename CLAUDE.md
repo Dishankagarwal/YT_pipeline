@@ -84,6 +84,9 @@ approval, or revenue.
   human approval. The Video tab queues rendering only from `SCRIPT_APPROVED`
   and previews or downloads local rendered MP4/captions using a contained,
   byte-range-capable media route.
+- Failed background tasks expose a Retry task button in Recent activity. Retried
+  jobs preserve the original operation and video/ingest parameters, and each
+  failed attempt remains individually visible.
 - Script drafting accepts `--allow-uncorroborated`; dossiers with no
   corroborated facts are allowed automatically. The dashboard enables the
   override with a visible warning, and Gate 1 displays the saved fact-check flag.
@@ -429,6 +432,15 @@ files.
   encode smoke test ran with the installed FFmpeg on `PATH`); the Python 3.12
   `unittest` suite passes 86 tests. `git diff --check` passes. No live API
   requests or production video build were run.
+
+### 2026-12-21 — Retry failed dashboard tasks
+
+- Added a Retry task button to each retryable failed item in Recent activity.
+- Added a same-origin `POST /api/jobs/<job-id>/retry` action that reuses the
+  original task callable and parameters, creates a linked job attempt, and
+  prevents retries of non-failed or already-retried attempts.
+- Validation: `python -m pytest -q` passes 87 tests with the FFmpeg smoke test
+  enabled; dashboard assets pass `node --check`; `git diff --check` passes.
 
 ## Next small steps
 
