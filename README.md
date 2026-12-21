@@ -13,12 +13,14 @@ The initial foundation includes:
 - Topic ingestion from configured YouTube benchmarks and free feeds.
 - Gemini-grounded research with source-linked, Pydantic-validated dossiers.
 - Packaging-first, dossier-grounded script drafts with claim-linked scenes.
+- Approved-script media assembly with scene-level TTS, licensed stock assets,
+  generated evidence visuals, captions, and thumbnails.
 - A CLI and local browser dashboard for topic submission, workflow actions, and
   dossier/script review.
 - A local test suite using Python's standard library.
 
-TTS, media production, uploads, and analytics are not implemented yet. Research
-dossiers and script packages still require human review before any paid
+Automated quality checks, uploads, and analytics are not implemented yet.
+Research dossiers and script packages still require human review before any paid
 production. Do not put API keys, OAuth tokens, or generated media in Git.
 
 ## Setup
@@ -119,13 +121,59 @@ and does not enable CORS. Use `--port` to select another local port, or
 `--database`, `--config`, and `--output-dir` before the `dashboard` subcommand to
 choose local data paths.
 
+## Build an approved video
+
+Install FFmpeg and ffprobe on `PATH` with H.264 (`libx264`) and MP3 (`libmp3lame`)
+support. Python dependencies include Matplotlib and Pillow for generated visuals.
+Stock scenes require a free Pexels or Pixabay API key. Configure `.env` as needed:
+
+```text
+TTS_PROVIDER=mock
+ELEVENLABS_API_KEY=
+ELEVENLABS_VOICE_ID=
+CARTESIA_API_KEY=
+CARTESIA_VOICE_ID=
+PEXELS_API_KEY=
+PIXABAY_API_KEY=
+```
+
+`TTS_PROVIDER` accepts `mock`, `elevenlabs`, or `cartesia` and defaults to `mock`
+to avoid unexpected paid generation. Mock creates silent scene MP3s for assembly
+testing; it is not publishable narration. For paid providers, set their API key
+and voice ID, then explicitly select that provider.
+
+Approve a packaged script in the dashboard, then run:
+
+```powershell
+python -m yt_tier1_engine build --video-id 1
+```
+
+This writes `data/runs/<id>/final.mp4` (1920×1080, 30 fps, H.264 CRF 20 with
+AAC 192 kb/s), one cached `audio/scene_<id>.mp3` per scene, `captions.srt`, and
+three distinct 1280×720 PNG thumbnails. Default captions are script-synced to
+the generated scene audio durations. Optional transcription can use
+faster-whisper:
+
+```powershell
+python -m pip install -e ".[whisper]"
+python -m yt_tier1_engine build --video-id 1 --whisper-captions
+```
+
+The first faster-whisper run may download a model. Stock clips are selected at
+landscape 1080p or higher; their source, provider license, attribution, and
+platform commercial-use status are recorded in SQLite `asset_licenses`.
+`commercial_ok` reflects the provider's general license only—review restrictions
+and any model/property rights before publishing. The video advances to
+`RENDERED` only after the MP4 streams, captions, and all thumbnails pass
+verification. A missing stock API key or unsuitable clip is an explicit build
+error; rendering does not silently substitute unrelated media.
+
 ## Initial development order
 
 1. Validate ingestion and grounded research when project quotas are available.
 2. Review a dossier and a generated script package for quality.
-3. Implement TTS, rendering, and quality checks behind the dashboard's approval
-   gate.
-4. Produce and review one complete local video before automating uploads.
+3. Build and review one complete video behind the script-approval gate.
+4. Implement automated quality checks before considering uploads.
 
 The channel focus and publishing assumptions in `config/niche_config.yaml` are
 starting hypotheses, not guarantees of audience reach, monetization, or revenue.

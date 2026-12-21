@@ -71,9 +71,22 @@ approval, or revenue.
 - A local Python-served dashboard supports topic submission, workflow metrics,
   background ingest/research/draft jobs, dossier/script review, and explicit
   `PACKAGED` -> `SCRIPT_APPROVED` human approval.
-- Dashboard binds to `127.0.0.1`, exposes only credential presence, checks
-  same-origin writes, and does not start rendering or publishing.
-- TTS, media production, quality checks, and uploads are not implemented yet.
+- Dashboard binds to `127.0.0.1`, exposes credential presence and selected TTS
+  provider but never key values, checks same-origin writes, and does not start
+  rendering or publishing.
+- Scene TTS supports ElevenLabs, Cartesia, and silent FFmpeg mock audio. Audio
+  files are cached by scene text/provider settings and exact character usage is
+  stored per scene and aggregated on the video row.
+- Stock scenes download landscape 1080p+ Pexels/Pixabay clips and record source,
+  license, attribution, platform commercial flag, and a rights-review note in
+  `asset_licenses`. Charts, evidence cards, and three thumbnails are generated
+  locally.
+- `build --video-id <id>` accepts only `SCRIPT_APPROVED`, assembles 1920×1080
+  30-fps H.264/AAC output with FFmpeg, writes script-synced SRT captions (or
+  optional faster-whisper output), verifies all deliverables, then advances to
+  `RENDERED`.
+- Automated quality checks beyond output validation, uploads, and analytics are
+  not implemented yet.
 
 ## Development and validation
 
@@ -82,6 +95,7 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 python -m yt_tier1_engine --help
 python -m yt_tier1_engine dashboard --help
+python -m yt_tier1_engine build --help
 ```
 
 Keep tests focused on user-visible behavior and state transitions. Run the tests
@@ -223,9 +237,27 @@ files.
 - Validation: `python -m pytest -q` passes 49 tests; dashboard JavaScript syntax,
   CLI help, and `git diff --check` pass. No live API calls were made.
 
+### 2026-12-21 — Approved-video media assembly
+
+- Added scene-level ElevenLabs and Cartesia REST TTS plus silent FFmpeg mock
+  audio, MP3 validation/caching, and exact `tts_char_count` database accounting.
+- Added Pexels/Pixabay landscape 1080p+ clip downloads, per-asset license and
+  attribution records, Matplotlib charts, Pillow evidence cards, and three
+  distinct 1280×720+ thumbnail candidates.
+- Added FFmpeg 1080p/30fps H.264/AAC scene normalization and concat, subtle
+  zoom/pan for still visuals, script-synced SRT captions, optional
+  faster-whisper transcription, output verification, and gated `RENDERED`
+  state transition.
+- Added `build --video-id <id>` and optional `whisper` dependency extra.
+- Validation: `python -m pytest -q` passes 64 tests; the conditional synthetic
+  encode smoke test is skipped because FFmpeg/ffprobe are not installed.
+  Python/JavaScript syntax, CLI help, `git diff --check`, and `pip check` pass.
+  No paid API calls were made.
+
 ## Next small steps
 
 1. Complete one live research run after Gemini and Search grounding quotas are
    available; review the dossier and citations.
-2. Run `draft --video-id <id>` on an approved dossier and assess script quality.
-3. Implement TTS, rendering, and quality checks behind the Gate 1 approval flow.
+2. Install FFmpeg/ffprobe and configure a chosen TTS provider plus stock API key.
+3. Build one approved video, review narration, license records, captions, and
+   thumbnails before adding automated quality checks.

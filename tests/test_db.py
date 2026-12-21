@@ -6,9 +6,14 @@ from pathlib import Path
 from yt_tier1_engine.db import (
     create_topic,
     create_video,
+    get_asset_licenses,
     get_researched_video_id,
     get_script_package,
+    get_tts_scene_assets,
     initialize_database,
+    record_asset_license,
+    record_tts_scene_asset,
+    reconcile_tts_scene_assets,
     save_research_dossier,
     save_discovered_topics,
     save_script_package,
@@ -139,6 +144,90 @@ class VideoStateTests(unittest.TestCase):
     def test_script_package_requires_researched_video(self) -> None:
         with self.assertRaisesRegex(ValueError, "only be saved for a RESEARCHED video"):
             save_script_package(self.database_path, self.video_id, "{}")
+
+    def test_tts_asset_upsert_tracks_exact_total_character_count(self) -> None:
+        record_tts_scene_asset(
+            self.database_path,
+            video_id=self.video_id,
+            scene_id=1,
+            text_sha256="hash-one",
+            settings_sha256="settings-one",
+            provider="mock",
+            audio_path="scene_1.mp3",
+            tts_char_count=12,
+        )
+        record_tts_scene_asset(
+            self.database_path,
+            video_id=self.video_id,
+            scene_id=2,
+            text_sha256="hash-two",
+            settings_sha256="settings-one",
+            provider="mock",
+            audio_path="scene_2.mp3",
+            tts_char_count=23,
+        )
+        record_tts_scene_asset(
+            self.database_path,
+            video_id=self.video_id,
+            scene_id=1,
+            text_sha256="hash-one",
+            settings_sha256="settings-two",
+            provider="mock",
+            audio_path="scene_1.mp3",
+            tts_char_count=14,
+        )
+
+        self.assertEqual(
+            [asset.tts_char_count for asset in get_tts_scene_assets(self.database_path, self.video_id)],
+            [14, 23],
+        )
+        connection = sqlite3.connect(self.database_path)
+        try:
+            total = connection.execute(
+                "SELECT tts_char_count FROM videos WHERE id = ?", (self.video_id,)
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(total, 37)
+
+        reconcile_tts_scene_assets(
+            self.database_path,
+            self.video_id,
+            {2},
+        )
+        self.assertEqual(
+            [asset.scene_id for asset in get_tts_scene_assets(self.database_path, self.video_id)],
+            [2],
+        )
+        connection = sqlite3.connect(self.database_path)
+        try:
+            total = connection.execute(
+                "SELECT tts_char_count FROM videos WHERE id = ?", (self.video_id,)
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(total, 23)
+
+    def test_asset_license_is_idempotently_recorded(self) -> None:
+        details = {
+            "video_id": self.video_id,
+            "scene_id": 1,
+            "provider": "pexels",
+            "source_url": "https://www.pexels.com/video/example",
+            "license_name": "Pexels License",
+            "license_url": "https://www.pexels.com/license/",
+            "attribution": "Video by Creator on Pexels",
+            "commercial_ok": True,
+            "local_path": "assets/stock_1.mp4",
+            "rights_note": "Review people and property rights.",
+        }
+        record_asset_license(self.database_path, **details)
+        record_asset_license(self.database_path, **details)
+
+        licenses = get_asset_licenses(self.database_path, self.video_id)
+        self.assertEqual(len(licenses), 1)
+        self.assertTrue(licenses[0].commercial_ok)
+        self.assertEqual(licenses[0].attribution, details["attribution"])
 
 
 if __name__ == "__main__":

@@ -76,6 +76,17 @@ def _build_parser() -> argparse.ArgumentParser:
     dashboard.add_argument("--config", type=Path, default=Path("config/niche_config.yaml"))
     dashboard.add_argument("--output-dir", type=Path, default=Path("data/runs"))
     dashboard.add_argument("--port", type=int, default=8765)
+
+    build = commands.add_parser(
+        "build", help="Render an approved script package into a 1080p video"
+    )
+    build.add_argument("--video-id", type=int, required=True)
+    build.add_argument("--output-dir", type=Path, default=Path("data/runs"))
+    build.add_argument(
+        "--whisper-captions",
+        action="store_true",
+        help="Use optional faster-whisper transcription instead of script-synced captions",
+    )
     return parser
 
 
@@ -141,6 +152,21 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output_dir,
                 port=args.port,
             )
+            return 0
+
+        if args.command == "build":
+            from yt_tier1_engine.render import build_approved_video
+
+            result = build_approved_video(
+                database_path=args.database,
+                video_id=args.video_id,
+                output_dir=args.output_dir,
+                use_whisper=args.whisper_captions,
+            )
+            print(f"Rendered video: {result.final_video}")
+            print(f"Captions: {result.captions}")
+            print(f"Thumbnails: {', '.join(str(path) for path in result.thumbnails)}")
+            print(f"TTS characters: {result.tts_char_count}")
             return 0
 
         videos = list_videos(args.database)

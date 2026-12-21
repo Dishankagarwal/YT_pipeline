@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from yt_tier1_engine.db import (
     VIDEO_STATES,
     create_topic_video,
+    get_asset_licenses,
     get_dashboard_video,
     get_research_dossier,
     get_script_package,
@@ -156,6 +157,11 @@ def _overview(state: DashboardState) -> dict[str, Any]:
             "gemini": bool(os.environ.get("GEMINI_API_KEY")),
             "youtube": bool(os.environ.get("YOUTUBE_API_KEY")),
             "sec_user_agent": bool(os.environ.get("SEC_USER_AGENT")),
+            "elevenlabs": bool(os.environ.get("ELEVENLABS_API_KEY")),
+            "cartesia": bool(os.environ.get("CARTESIA_API_KEY")),
+            "pexels": bool(os.environ.get("PEXELS_API_KEY")),
+            "pixabay": bool(os.environ.get("PIXABAY_API_KEY")),
+            "tts_provider": os.environ.get("TTS_PROVIDER", "mock").strip().lower(),
         },
         "jobs": state.jobs.list(),
     }
@@ -171,6 +177,10 @@ def _video_detail(state: DashboardState, video_id: int) -> dict[str, Any] | None
         **video._asdict(),
         "dossier": None if dossier_json is None else json.loads(dossier_json),
         "script": None if script_json is None else json.loads(script_json),
+        "asset_licenses": [
+            license_record._asdict()
+            for license_record in get_asset_licenses(state.database_path, video_id)
+        ],
     }
 
 

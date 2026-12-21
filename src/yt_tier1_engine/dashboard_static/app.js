@@ -118,6 +118,10 @@ function updateCredentials(credentials) {
     ["gemini", "credential-gemini"],
     ["youtube", "credential-youtube"],
     ["sec_user_agent", "credential-sec"],
+    ["elevenlabs", "credential-elevenlabs"],
+    ["cartesia", "credential-cartesia"],
+    ["pexels", "credential-pexels"],
+    ["pixabay", "credential-pixabay"],
   ].forEach(([key, id]) => {
     const element = document.getElementById(id);
     const ready = Boolean(credentials[key]);
@@ -125,6 +129,7 @@ function updateCredentials(credentials) {
     element.classList.toggle("ready", ready);
     element.classList.toggle("missing", !ready);
   });
+  $("#credential-provider").textContent = credentials.tts_provider || "mock";
 }
 
 async function loadOverview() {
@@ -177,6 +182,9 @@ function renderDetail(data) {
   if (data.relevance_score !== null && data.relevance_score !== undefined) {
     meta.append(node("span", "score-chip", `Tier-1 ${data.relevance_score}/10`));
   }
+  if (data.tts_char_count) {
+    meta.append(node("span", "horizon-chip", `${data.tts_char_count} TTS chars`));
+  }
   titleBlock.append(meta);
   header.append(titleBlock);
   content.append(header);
@@ -196,6 +204,9 @@ function renderDetail(data) {
   content.append(actions);
   if (data.dossier) renderDossier(content, data.dossier);
   if (data.script) renderScript(content, data.script);
+  if (Array.isArray(data.asset_licenses) && data.asset_licenses.length) {
+    renderAssetLicenses(content, data.asset_licenses);
+  }
   if (!data.dossier && !data.script) {
     const section = node("section", "detail-section");
     section.append(node("h3", "", "No research or script package yet"));
@@ -342,6 +353,27 @@ function renderScript(content, script) {
     packageSection.append(node("p", "review-banner", "This package is a draft. Human approval is required; approving here does not start rendering or publishing."));
   }
   content.append(packageSection);
+}
+
+function renderAssetLicenses(content, licenses) {
+  const sectionElement = section(`Stock asset licenses · ${licenses.length}`);
+  licenses.forEach((license) => {
+    const card = node("article", "claim-card");
+    card.append(node("p", "claim-text", `${license.attribution} · ${license.license_name}`));
+    const detail = node("div", "claim-meta");
+    detail.append(node(
+      "span",
+      license.commercial_ok ? "status-chip status-researched" : "status-chip status-needs_review",
+      license.commercial_ok ? "PLATFORM LICENSE: COMMERCIAL" : "COMMERCIAL USE NOT CLEARED",
+    ));
+    card.append(detail);
+    card.append(safeLink(license.source_url, "Asset source"));
+    card.append(document.createTextNode(" · "));
+    card.append(safeLink(license.license_url, "License terms"));
+    if (license.rights_note) card.append(node("p", "uncertainty", license.rights_note));
+    sectionElement.append(card);
+  });
+  content.append(sectionElement);
 }
 
 async function loadDetail(videoId) {

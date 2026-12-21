@@ -4,6 +4,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from yt_tier1_engine.cli import _load_environment, main
@@ -170,6 +171,40 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             generate_script_mock.call_args.kwargs["api_key"], "gemini-test-key"
         )
+
+    @patch("yt_tier1_engine.render.build_approved_video")
+    def test_build_command_requires_video_id_and_reports_artifacts(self, build_mock) -> None:
+        final_video = Path(self.temp_dir.name) / "final.mp4"
+        captions = Path(self.temp_dir.name) / "captions.srt"
+        thumbnails = tuple(
+            Path(self.temp_dir.name) / f"thumbnail_{index}.png"
+            for index in range(1, 4)
+        )
+        build_mock.return_value = SimpleNamespace(
+            final_video=final_video,
+            captions=captions,
+            thumbnails=thumbnails,
+            tts_char_count=321,
+        )
+        output = StringIO()
+        with redirect_stdout(output):
+            result = main(
+                self.common_args
+                + [
+                    "build",
+                    "--video-id",
+                    "7",
+                    "--whisper-captions",
+                    "--output-dir",
+                    str(self.temp_dir.name),
+                ]
+            )
+
+        self.assertEqual(result, 0)
+        self.assertIn("Rendered video:", output.getvalue())
+        self.assertIn("TTS characters: 321", output.getvalue())
+        self.assertEqual(build_mock.call_args.kwargs["video_id"], 7)
+        self.assertTrue(build_mock.call_args.kwargs["use_whisper"])
 
 
 if __name__ == "__main__":

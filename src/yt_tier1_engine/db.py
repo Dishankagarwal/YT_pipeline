@@ -52,6 +52,7 @@ class DashboardVideo(NamedTuple):
     source_type: str
     content_horizon: str
     relevance_score: float | None
+    tts_char_count: int
     status: str
     created_at: str
     updated_at: str
@@ -73,6 +74,31 @@ class TopicCandidate(NamedTuple):
     raw_summary: str
     content_horizon: str
     tier1_relevance_score: int
+
+
+class TTSSceneAsset(NamedTuple):
+    video_id: int
+    scene_id: int
+    text_sha256: str
+    settings_sha256: str
+    provider: str
+    audio_path: str
+    tts_char_count: int
+    created_at: str
+
+
+class AssetLicense(NamedTuple):
+    video_id: int
+    scene_id: int
+    provider: str
+    source_url: str
+    license_name: str
+    license_url: str
+    attribution: str
+    commercial_ok: bool
+    local_path: str
+    rights_note: str
+    created_at: str
 
 
 @contextmanager
@@ -123,6 +149,13 @@ def initialize_database(database_path: str | Path) -> None:
             )
             """
         )
+        video_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(videos)")
+        }
+        if "tts_char_count" not in video_columns:
+            connection.execute(
+                "ALTER TABLE videos ADD COLUMN tts_char_count INTEGER NOT NULL DEFAULT 0"
+            )
         topic_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(topics)")
         }
@@ -151,6 +184,47 @@ def initialize_database(database_path: str | Path) -> None:
                 video_id INTEGER PRIMARY KEY REFERENCES videos(id),
                 script_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tts_scene_assets (
+                video_id INTEGER NOT NULL REFERENCES videos(id),
+                scene_id INTEGER NOT NULL,
+                text_sha256 TEXT NOT NULL,
+                settings_sha256 TEXT NOT NULL DEFAULT '',
+                provider TEXT NOT NULL,
+                audio_path TEXT NOT NULL,
+                tts_char_count INTEGER NOT NULL CHECK (tts_char_count >= 0),
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (video_id, scene_id)
+            )
+            """
+        )
+        tts_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(tts_scene_assets)")
+        }
+        if "settings_sha256" not in tts_columns:
+            connection.execute(
+                "ALTER TABLE tts_scene_assets ADD COLUMN settings_sha256 TEXT NOT NULL DEFAULT ''"
+            )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS asset_licenses (
+                id INTEGER PRIMARY KEY,
+                video_id INTEGER NOT NULL REFERENCES videos(id),
+                scene_id INTEGER NOT NULL,
+                provider TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                license_name TEXT NOT NULL,
+                license_url TEXT NOT NULL,
+                attribution TEXT NOT NULL,
+                commercial_ok INTEGER NOT NULL CHECK (commercial_ok IN (0, 1)),
+                local_path TEXT NOT NULL,
+                rights_note TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (video_id, scene_id, provider, source_url)
             )
             """
         )
@@ -381,7 +455,7 @@ def list_dashboard_videos(database_path: str | Path) -> list[DashboardVideo]:
             """
             SELECT videos.id AS video_id, topics.source_title, topics.source_url,
                    topics.source_type, topics.content_horizon,
-                   topics.tier1_relevance_score, videos.status,
+                   topics.tier1_relevance_score, videos.tts_char_count, videos.status,
                    videos.created_at, videos.updated_at
             FROM videos
             JOIN topics ON topics.id = videos.topic_id
@@ -399,6 +473,7 @@ def _dashboard_video_from_row(row: sqlite3.Row) -> DashboardVideo:
         source_type=row["source_type"],
         content_horizon=row["content_horizon"],
         relevance_score=row["tier1_relevance_score"],
+        tts_char_count=row["tts_char_count"],
         status=row["status"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -414,7 +489,7 @@ def get_dashboard_video(
             """
             SELECT videos.id AS video_id, topics.source_title, topics.source_url,
                    topics.source_type, topics.content_horizon,
-                   topics.tier1_relevance_score, videos.status,
+                   topics.tier1_relevance_score, videos.tts_char_count, videos.status,
                    videos.created_at, videos.updated_at
             FROM videos
             JOIN topics ON topics.id = videos.topic_id
@@ -527,6 +602,211 @@ def get_script_package(database_path: str | Path, video_id: int) -> str | None:
             (video_id,),
         ).fetchone()
     return None if row is None else str(row["script_json"])
+
+
+def get_tts_scene_assets(
+    database_path: str | Path,
+    video_id: int,
+) -> list[TTSSceneAsset]:
+    with _connect(database_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT video_id, scene_id, text_sha256, settings_sha256, provider, audio_path,
+                   tts_char_count, created_at
+            FROM tts_scene_assets
+            WHERE video_id = ?
+            ORDER BY scene_id
+            """,
+            (video_id,),
+        ).fetchall()
+    return [
+        TTSSceneAsset(
+            video_id=row["video_id"],
+            scene_id=row["scene_id"],
+            text_sha256=row["text_sha256"],
+            settings_sha256=row["settings_sha256"],
+            provider=row["provider"],
+            audio_path=row["audio_path"],
+            tts_char_count=row["tts_char_count"],
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
+
+
+def record_tts_scene_asset(
+    database_path: str | Path,
+    *,
+    video_id: int,
+    scene_id: int,
+    text_sha256: str,
+    settings_sha256: str,
+    provider: str,
+    audio_path: str | Path,
+    tts_char_count: int,
+) -> None:
+    if scene_id < 1:
+        raise ValueError("TTS scene ID must be positive.")
+    if tts_char_count < 0:
+        raise ValueError("TTS character count cannot be negative.")
+    now = _utc_now()
+    with _connect(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO tts_scene_assets (
+                video_id, scene_id, text_sha256, settings_sha256, provider, audio_path,
+                tts_char_count, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(video_id, scene_id) DO UPDATE SET
+                text_sha256 = excluded.text_sha256,
+                settings_sha256 = excluded.settings_sha256,
+                provider = excluded.provider,
+                audio_path = excluded.audio_path,
+                tts_char_count = excluded.tts_char_count,
+                created_at = excluded.created_at
+            """,
+            (
+                video_id,
+                scene_id,
+                text_sha256,
+                settings_sha256,
+                provider,
+                str(audio_path),
+                tts_char_count,
+                now,
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE videos
+            SET tts_char_count = (
+                SELECT COALESCE(SUM(tts_char_count), 0)
+                FROM tts_scene_assets WHERE video_id = ?
+            )
+            WHERE id = ?
+            """,
+            (video_id, video_id),
+        )
+
+
+def reconcile_tts_scene_assets(
+    database_path: str | Path,
+    video_id: int,
+    scene_ids: set[int],
+) -> None:
+    if any(scene_id < 1 for scene_id in scene_ids):
+        raise ValueError("TTS scene IDs must be positive.")
+    with _connect(database_path) as connection:
+        if scene_ids:
+            placeholders = ", ".join("?" for _ in scene_ids)
+            connection.execute(
+                f"""
+                DELETE FROM tts_scene_assets
+                WHERE video_id = ? AND scene_id NOT IN ({placeholders})
+                """,
+                (video_id, *sorted(scene_ids)),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM tts_scene_assets WHERE video_id = ?",
+                (video_id,),
+            )
+        connection.execute(
+            """
+            UPDATE videos
+            SET tts_char_count = (
+                SELECT COALESCE(SUM(tts_char_count), 0)
+                FROM tts_scene_assets WHERE video_id = ?
+            )
+            WHERE id = ?
+            """,
+            (video_id, video_id),
+        )
+
+
+def record_asset_license(
+    database_path: str | Path,
+    *,
+    video_id: int,
+    scene_id: int,
+    provider: str,
+    source_url: str,
+    license_name: str,
+    license_url: str,
+    attribution: str,
+    commercial_ok: bool,
+    local_path: str | Path,
+    rights_note: str,
+) -> None:
+    if scene_id < 1:
+        raise ValueError("Asset scene ID must be positive.")
+    with _connect(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO asset_licenses (
+                video_id, scene_id, provider, source_url, license_name,
+                license_url, attribution, commercial_ok, local_path,
+                rights_note, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(video_id, scene_id, provider, source_url) DO UPDATE SET
+                license_name = excluded.license_name,
+                license_url = excluded.license_url,
+                attribution = excluded.attribution,
+                commercial_ok = excluded.commercial_ok,
+                local_path = excluded.local_path,
+                rights_note = excluded.rights_note,
+                created_at = excluded.created_at
+            """,
+            (
+                video_id,
+                scene_id,
+                provider,
+                source_url,
+                license_name,
+                license_url,
+                attribution,
+                int(commercial_ok),
+                str(local_path),
+                rights_note,
+                _utc_now(),
+            ),
+        )
+
+
+def get_asset_licenses(
+    database_path: str | Path,
+    video_id: int,
+) -> list[AssetLicense]:
+    with _connect(database_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT video_id, scene_id, provider, source_url, license_name,
+                   license_url, attribution, commercial_ok, local_path,
+                   rights_note, created_at
+            FROM asset_licenses
+            WHERE video_id = ?
+            ORDER BY id
+            """,
+            (video_id,),
+        ).fetchall()
+    return [
+        AssetLicense(
+            video_id=row["video_id"],
+            scene_id=row["scene_id"],
+            provider=row["provider"],
+            source_url=row["source_url"],
+            license_name=row["license_name"],
+            license_url=row["license_url"],
+            attribution=row["attribution"],
+            commercial_ok=bool(row["commercial_ok"]),
+            local_path=row["local_path"],
+            rights_note=row["rights_note"],
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
 
 
 def transition_video(

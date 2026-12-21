@@ -1,0 +1,508 @@
+"""Assemble approved scene assets into a 1080p video and captions."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Any
+
+from yt_tier1_engine.db import (
+    get_dashboard_video,
+    get_script_package,
+    transition_video,
+)
+from yt_tier1_engine.script_gen import ScriptArtifact
+from yt_tier1_engine.tts import SceneAudio, generate_scene_audio
+from yt_tier1_engine.visuals import (
+    SceneVisual,
+    generate_thumbnails,
+    render_scene_visuals,
+)
+
+
+@dataclass(frozen=True)
+class RenderResult:
+    video_id: int
+    final_video: Path
+    captions: Path
+    thumbnails: tuple[Path, Path, Path]
+    tts_char_count: int
+
+
+def _require_media_tools(tts_provider: str) -> None:
+    missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
+    if missing:
+        raise RuntimeError(
+            "Media assembly requires FFmpeg and ffprobe on PATH; missing: "
+            + ", ".join(missing)
+        )
+    try:
+        encoders = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        subprocess.run(
+            ["ffprobe", "-version"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError(f"Unable to inspect FFmpeg installation: {error}") from error
+    required_encoders = {"libx264", "aac"}
+    if tts_provider == "mock":
+        required_encoders.add("libmp3lame")
+    missing_encoders = sorted(
+        encoder for encoder in required_encoders if encoder not in encoders
+    )
+    if missing_encoders:
+        raise RuntimeError(
+            "FFmpeg is missing required encoders: " + ", ".join(missing_encoders)
+        )
+
+
+def _require_tts_credentials(provider: str) -> None:
+    normalized = provider.strip().lower()
+    if normalized == "mock":
+        return
+    if normalized == "elevenlabs":
+        if not os.environ.get("ELEVENLABS_API_KEY"):
+            raise RuntimeError("ELEVENLABS_API_KEY is required for ElevenLabs TTS.")
+        if not os.environ.get("ELEVENLABS_VOICE_ID"):
+            raise RuntimeError("ELEVENLABS_VOICE_ID is required for ElevenLabs TTS.")
+        return
+    if normalized == "cartesia":
+        if not os.environ.get("CARTESIA_API_KEY"):
+            raise RuntimeError("CARTESIA_API_KEY is required for Cartesia TTS.")
+        if not os.environ.get("CARTESIA_VOICE_ID"):
+            raise RuntimeError("CARTESIA_VOICE_ID is required for Cartesia TTS.")
+        return
+    raise ValueError("TTS_PROVIDER must be one of: mock, elevenlabs, cartesia.")
+
+
+def _run(command: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            command,
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError as error:
+        raise RuntimeError(f"Required media tool is unavailable: {command[0]}") from error
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip()[-2000:]
+        raise RuntimeError(f"Media command failed ({command[0]}): {detail}") from error
+
+
+def _probe_duration(audio_path: Path) -> float:
+    result = _run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(audio_path),
+        ]
+    )
+    try:
+        duration = float(result.stdout.strip())
+    except ValueError as error:
+        raise RuntimeError(f"Unable to determine audio duration: {audio_path}") from error
+    if duration <= 0:
+        raise RuntimeError(f"Audio track has no playable duration: {audio_path}")
+    return duration
+
+
+def render_scene_segment(
+    *,
+    audio: SceneAudio,
+    visual: SceneVisual,
+    duration: float,
+    output_path: Path,
+) -> Path:
+    if audio.scene_id != visual.scene_id:
+        raise ValueError("Scene audio and visual IDs do not match.")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if visual.is_video:
+        visual_filter = (
+            "[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
+            "crop=1920:1080,fps=30,setsar=1,"
+            f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
+            "format=yuv420p[v]"
+        )
+        input_args = ["-stream_loop", "-1", "-i", str(visual.media_path)]
+    else:
+        visual_filter = (
+            "[0:v]zoompan=z='min(zoom+0.0004,1.08)':"
+            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            "d=1:s=1920x1080:fps=30,"
+            f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
+            "format=yuv420p[v]"
+        )
+        input_args = ["-loop", "1", "-framerate", "30", "-i", str(visual.media_path)]
+    audio_filter = (
+        f"[1:a]aresample=48000,apad,atrim=duration={duration:.3f},"
+        "asetpts=PTS-STARTPTS[a]"
+    )
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        *input_args,
+        "-i",
+        str(audio.audio_path),
+        "-filter_complex",
+        f"{visual_filter};{audio_filter}",
+        "-map",
+        "[v]",
+        "-map",
+        "[a]",
+        "-t",
+        f"{duration:.3f}",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "20",
+        "-r",
+        "30",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-ar",
+        "48000",
+        "-movflags",
+        "+faststart",
+        "-y",
+        str(output_path),
+    ]
+    _run(command)
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError(f"FFmpeg did not create scene {audio.scene_id} video.")
+    return output_path
+
+
+def _concat_segments(segments: list[Path], run_dir: Path, output_path: Path) -> Path:
+    if not segments:
+        raise ValueError("Cannot render a video without scene segments.")
+    manifest = run_dir / "scene_segments.txt"
+    manifest.write_text(
+        "".join(f"file 'segments/{segment.name}'\n" for segment in segments),
+        encoding="utf-8",
+    )
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        manifest.name,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "20",
+        "-r",
+        "30",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-ar",
+        "48000",
+        "-movflags",
+        "+faststart",
+        "-y",
+        output_path.name,
+    ]
+    _run(command, cwd=run_dir)
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError("FFmpeg did not create the final video.")
+    return output_path
+
+
+def _timestamp(seconds: float) -> str:
+    milliseconds = max(0, round(seconds * 1000))
+    hours, remainder = divmod(milliseconds, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    secs, millis = divmod(remainder, 1000)
+    return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
+
+
+def _caption_chunks(text: str, max_words: int = 11, max_chars: int = 76) -> list[str]:
+    words = re.findall(r"\S+", text.strip())
+    chunks: list[str] = []
+    current: list[str] = []
+    for word in words:
+        if current and (
+            len(current) >= max_words
+            or len(" ".join([*current, word])) > max_chars
+        ):
+            chunks.append(" ".join(current))
+            current = []
+        current.append(word)
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
+
+
+def write_script_captions(
+    audio_tracks: list[SceneAudio],
+    durations: dict[int, float],
+    output_path: Path,
+) -> Path:
+    """Write deterministic script-synced SRT captions without model downloads."""
+    entries: list[str] = []
+    offset = 0.0
+    sequence = 1
+    for audio in audio_tracks:
+        duration = durations[audio.scene_id]
+        chunks = _caption_chunks(audio.narration)
+        if not chunks:
+            offset += duration
+            continue
+        total_chars = sum(max(len(chunk), 1) for chunk in chunks)
+        elapsed = 0.0
+        for index, chunk in enumerate(chunks):
+            cue_duration = (
+                duration - elapsed
+                if index == len(chunks) - 1
+                else duration * max(len(chunk), 1) / total_chars
+            )
+            start = offset + elapsed
+            elapsed += cue_duration
+            end = min(offset + duration, offset + elapsed)
+            entries.append(
+                f"{sequence}\n{_timestamp(start)} --> {_timestamp(end)}\n{chunk}\n"
+            )
+            sequence += 1
+        offset += duration
+    if not entries:
+        raise ValueError("Cannot create captions from empty narration.")
+    output_path.write_text("\n".join(entries), encoding="utf-8")
+    return output_path
+
+
+def write_whisper_captions(
+    audio_tracks: list[SceneAudio],
+    output_path: Path,
+    model_size: str = "base",
+) -> Path:
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as error:
+        raise RuntimeError(
+            "faster-whisper is not installed. Install with "
+            "`python -m pip install -e .[whisper]`, or omit --whisper-captions "
+            "to use script-synced captions."
+        ) from error
+
+    model = WhisperModel(
+        model_size,
+        device=os.environ.get("WHISPER_DEVICE", "cpu"),
+        compute_type=os.environ.get("WHISPER_COMPUTE_TYPE", "int8"),
+    )
+    entries: list[str] = []
+    offset = 0.0
+    sequence = 1
+    for audio in audio_tracks:
+        segments, _info = model.transcribe(
+            str(audio.audio_path),
+            vad_filter=True,
+            beam_size=3,
+        )
+        latest_end = 0.0
+        for segment in segments:
+            text = str(segment.text).strip()
+            if not text:
+                continue
+            start = max(0.0, float(segment.start))
+            end = max(start + 0.05, float(segment.end))
+            latest_end = max(latest_end, end)
+            entries.append(
+                f"{sequence}\n{_timestamp(offset + start)} --> "
+                f"{_timestamp(offset + end)}\n{text}\n"
+            )
+            sequence += 1
+        offset += max(latest_end, _probe_duration(audio.audio_path))
+    if not entries:
+        raise RuntimeError("faster-whisper returned no caption segments.")
+    output_path.write_text("\n".join(entries), encoding="utf-8")
+    return output_path
+
+
+def _verify_final_video(path: Path) -> None:
+    if not path.is_file() or path.stat().st_size < 1024:
+        raise RuntimeError("Final MP4 is missing or unexpectedly small.")
+    result = _run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,r_frame_rate,pix_fmt",
+            "-of",
+            "json",
+            str(path),
+        ]
+    )
+    try:
+        streams = json.loads(result.stdout)["streams"]
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise RuntimeError("Unable to verify final MP4 streams.") from error
+    video_streams = [stream for stream in streams if stream.get("codec_type") == "video"]
+    audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    if not video_streams or not audio_streams:
+        raise RuntimeError("Final MP4 must contain video and audio streams.")
+    video = video_streams[0]
+    if (
+        video.get("width") != 1920
+        or video.get("height") != 1080
+        or video.get("pix_fmt") != "yuv420p"
+        or video.get("codec_name") != "h264"
+        or video.get("r_frame_rate") != "30/1"
+    ):
+        raise RuntimeError("Final MP4 does not meet the 1080p/30fps H.264 output spec.")
+    if audio_streams[0].get("codec_name") != "aac":
+        raise RuntimeError("Final MP4 audio is not AAC.")
+
+
+def _verify_outputs(video_path: Path, captions_path: Path, thumbnails: list[Path]) -> None:
+    _verify_final_video(video_path)
+    if not captions_path.is_file() or captions_path.stat().st_size == 0:
+        raise RuntimeError("SRT captions are missing or empty.")
+    if len(thumbnails) != 3:
+        raise RuntimeError("Exactly three thumbnail candidates are required.")
+    for thumbnail in thumbnails:
+        if not thumbnail.is_file():
+            raise RuntimeError(f"Thumbnail is missing: {thumbnail.name}")
+        try:
+            from PIL import Image
+
+            with Image.open(thumbnail) as image:
+                if image.format != "PNG" or image.width < 1280 or image.height < 720:
+                    raise RuntimeError(
+                        f"Thumbnail must be a PNG of at least 1280x720: {thumbnail.name}"
+                    )
+        except OSError as error:
+            raise RuntimeError(f"Thumbnail is invalid: {thumbnail.name}") from error
+
+
+def build_approved_video(
+    *,
+    database_path: str | Path,
+    video_id: int,
+    output_dir: str | Path = "data/runs",
+    use_whisper: bool = False,
+) -> RenderResult:
+    """Build outputs for one SCRIPT_APPROVED video, then advance it to RENDERED."""
+    video = get_dashboard_video(database_path, video_id)
+    if video is None:
+        raise LookupError(f"Video #{video_id} was not found.")
+    if video.status != "SCRIPT_APPROVED":
+        raise ValueError(
+            f"Video #{video_id} must be SCRIPT_APPROVED before rendering; "
+            f"current status is {video.status}."
+        )
+    if use_whisper and find_spec("faster_whisper") is None:
+        raise RuntimeError(
+            "faster-whisper is not installed. Install with "
+            "`python -m pip install -e .[whisper]`."
+        )
+
+    raw_script = get_script_package(database_path, video_id)
+    if raw_script is None:
+        raise LookupError(f"Video #{video_id} has no saved script package.")
+    script = ScriptArtifact.model_validate_json(raw_script)
+    provider = os.environ.get("TTS_PROVIDER", "mock").strip().lower()
+    _require_tts_credentials(provider)
+    _require_media_tools(provider)
+
+    run_directory = Path(output_dir) / str(video_id)
+    run_directory.mkdir(parents=True, exist_ok=True)
+    dossier_path = run_directory / "dossier.json"
+    if not dossier_path.is_file():
+        raise FileNotFoundError(f"Research dossier is missing: {dossier_path}")
+    try:
+        dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Research dossier is not valid JSON: {dossier_path}") from error
+    if not isinstance(dossier, dict):
+        raise ValueError("Research dossier must contain a JSON object.")
+
+    visuals = render_scene_visuals(
+        database_path=database_path,
+        video_id=video_id,
+        script=script,
+        dossier=dossier,
+        output_dir=run_directory / "visuals",
+    )
+    thumbnails = generate_thumbnails(script=script, output_dir=run_directory)
+    audio_tracks = generate_scene_audio(
+        database_path=database_path,
+        video_id=video_id,
+        scenes=script.scenes,
+        output_dir=run_directory / "audio",
+        provider=provider,
+    )
+    if set(visuals) != {audio.scene_id for audio in audio_tracks}:
+        raise ValueError("Each scene must have exactly one visual and one audio track.")
+
+    segments_directory = run_directory / "segments"
+    segments: list[Path] = []
+    durations: dict[int, float] = {}
+    for audio in audio_tracks:
+        visual = visuals[audio.scene_id]
+        duration = _probe_duration(audio.audio_path)
+        durations[audio.scene_id] = duration
+        segment_path = segments_directory / f"scene_{audio.scene_id}.mp4"
+        segments.append(
+            render_scene_segment(
+                audio=audio,
+                visual=visual,
+                duration=duration,
+                output_path=segment_path,
+            )
+        )
+
+    final_video = run_directory / "final.mp4"
+    _concat_segments(segments, run_directory, final_video)
+    captions_path = run_directory / "captions.srt"
+    if use_whisper:
+        write_whisper_captions(audio_tracks, captions_path)
+    else:
+        write_script_captions(audio_tracks, durations, captions_path)
+    _verify_outputs(final_video, captions_path, thumbnails)
+    transition_video(database_path, video_id, "RENDERED")
+    return RenderResult(
+        video_id=video_id,
+        final_video=final_video,
+        captions=captions_path,
+        thumbnails=tuple(thumbnails),
+        tts_char_count=sum(audio.tts_char_count for audio in audio_tracks),
+    )
