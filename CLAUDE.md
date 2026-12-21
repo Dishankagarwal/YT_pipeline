@@ -265,18 +265,24 @@ files.
   British-English examples, cache-key coverage, dependency preflight, and
   regression tests for local generation, caching, chunk encoding, and character
   accounting.
+- Kept installation optional. The current PyPI Kokoro/Misaki packages require
+  Python 3.12 or older; the extra pins PyTorch below 2.16 because the English
+  phonemizer dependencies use `torch.jit.script`. Use a Python 3.12 virtual
+  environment on machines whose system Python is 3.13.
 - Kept mock and paid provider paths unchanged. Kokoro weights are Apache-2.0
   licensed upstream; local voice generation does not remove possible Gemini or
   stock-service costs.
-- Validation: `python -m pytest -q` passes 67 tests with one FFmpeg-dependent
-  smoke test skipped; focused TTS/render tests, Python compile, CLI help, and
-  `git diff --check` pass. Local Kokoro synthesis/rendering was not run because
-  Kokoro dependencies and FFmpeg/ffprobe are not installed.
+- Validation: 68 tests pass with system Python 3.13 and 68 pass in the Python
+  3.12 Kokoro environment; FFmpeg's synthetic encode test runs successfully.
+  Generated a real local Kokoro MP3 smoke sample (54 narration characters,
+  about 4 seconds) and verified it with ffprobe. `pip check`, CLI help, and
+  `git diff --check` pass. A complete video build remains pending an approved
+  script and Pexels/Pixabay credentials.
 
 ## Next small steps
 
 1. Complete one live research run after Gemini and Search grounding quotas are
    available; review the dossier and citations.
-2. Install FFmpeg/ffprobe and configure a chosen TTS provider plus stock API key.
+2. Configure a stock API key if the approved script uses stock-video scenes.
 3. Build one approved video, review narration, license records, captions, and
    thumbnails before adding automated quality checks.

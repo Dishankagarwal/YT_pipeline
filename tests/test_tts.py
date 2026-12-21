@@ -222,8 +222,12 @@ class TtsTests(unittest.TestCase):
             self.assertEqual(voice, "bf_emma")
             return iter(
                 [
-                    ("Hello", "həˈloʊ", np.array([0.1, 0.2], dtype=np.float32)),
-                    (" world", "wɝld", np.array([0.3, 0.4], dtype=np.float32)),
+                    types.SimpleNamespace(
+                        audio=np.array([0.1, 0.2], dtype=np.float32)
+                    ),
+                    types.SimpleNamespace(
+                        audio=np.array([0.3, 0.4], dtype=np.float32)
+                    ),
                 ]
             )
 

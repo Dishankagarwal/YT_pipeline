@@ -145,13 +145,19 @@ MP3s for assembly testing; it is not publishable narration. Kokoro runs locally
 without a voice API key. Install the optional dependencies with:
 
 ```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -e ".[kokoro]"
 ```
 
 The Kokoro extra installs PyTorch and model dependencies, so it is a sizeable
-download; Kokoro currently supports Python 3.10-3.13. Its first run downloads
-model weights and may take time; the 82M model is Apache-2.0 licensed upstream.
-The default `KOKORO_LANG=a` and
+download. The currently published Kokoro/Misaki packages require Python 3.12 or
+older, so use the Python 3.12 virtual environment above if your system Python is
+3.13. PyTorch is capped below 2.16 because the current English phonemizer
+dependencies still use `torch.jit.script`. Its first run downloads model weights
+and may take time; the 82M model is Apache-2.0 licensed upstream. The default
+`KOKORO_LANG=a` and
 `KOKORO_VOICE=af_heart` select American English. For British English, use
 `KOKORO_LANG=b` and a compatible British voice such as `bf_emma`. Install
 eSpeak-NG on Windows for English out-of-domain phonemization fallback (see the

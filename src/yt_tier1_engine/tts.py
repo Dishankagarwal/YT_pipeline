@@ -199,9 +199,15 @@ def _kokoro_audio(narration: str, output_path: Path) -> None:
     pipeline = _kokoro_pipeline(language_code)
     chunks = []
     for generated in pipeline(narration, voice=voice):
-        if not isinstance(generated, (tuple, list)) or len(generated) < 3:
+        audio = getattr(generated, "audio", None)
+        if (
+            audio is None
+            and isinstance(generated, (tuple, list))
+            and len(generated) >= 3
+        ):
+            audio = generated[2]
+        if audio is None:
             raise RuntimeError("Kokoro returned an unexpected audio chunk.")
-        audio = generated[2]
         if hasattr(audio, "detach"):
             audio = audio.detach().cpu().numpy()
         chunk = np.asarray(audio, dtype=np.float32).reshape(-1)
