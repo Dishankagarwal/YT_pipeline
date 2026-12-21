@@ -17,7 +17,7 @@ The initial foundation includes:
   generated evidence visuals, captions, and thumbnails.
 - A CLI and local browser dashboard for topic submission, workflow actions, and
   dossier/script review.
-- A local test suite using Python's standard library.
+- A local test suite with mocked APIs and no live service calls.
 
 Automated quality checks, uploads, and analytics are not implemented yet.
 Research dossiers and script packages still require human review before any paid
@@ -128,7 +128,9 @@ support. Python dependencies include Matplotlib and Pillow for generated visuals
 Stock scenes require a free Pexels or Pixabay API key. Configure `.env` as needed:
 
 ```text
-TTS_PROVIDER=mock
+TTS_PROVIDER=kokoro
+KOKORO_LANG=a
+KOKORO_VOICE=af_heart
 ELEVENLABS_API_KEY=
 ELEVENLABS_VOICE_ID=
 CARTESIA_API_KEY=
@@ -137,10 +139,27 @@ PEXELS_API_KEY=
 PIXABAY_API_KEY=
 ```
 
-`TTS_PROVIDER` accepts `mock`, `elevenlabs`, or `cartesia` and defaults to `mock`
-to avoid unexpected paid generation. Mock creates silent scene MP3s for assembly
-testing; it is not publishable narration. For paid providers, set their API key
-and voice ID, then explicitly select that provider.
+`TTS_PROVIDER` accepts `mock`, `kokoro`, `elevenlabs`, or `cartesia` and defaults
+to `mock` when unset to avoid unexpected generation. Mock creates silent scene
+MP3s for assembly testing; it is not publishable narration. Kokoro runs locally
+without a voice API key. Install the optional dependencies with:
+
+```powershell
+python -m pip install -e ".[kokoro]"
+```
+
+The Kokoro extra installs PyTorch and model dependencies, so it is a sizeable
+download; Kokoro currently supports Python 3.10-3.13. Its first run downloads
+model weights and may take time; the 82M model is Apache-2.0 licensed upstream.
+The default `KOKORO_LANG=a` and
+`KOKORO_VOICE=af_heart` select American English. For British English, use
+`KOKORO_LANG=b` and a compatible British voice such as `bf_emma`. Install
+eSpeak-NG on Windows for English out-of-domain phonemization fallback (see the
+[Kokoro Windows installation instructions](https://github.com/hexgrad/kokoro#windows-installation)).
+Kokoro voice generation itself has no per-request API charge, but other workflow
+services such as Gemini may still incur costs; a free voice does not make the
+entire production pipeline cost-free. For paid providers, set their API key and
+voice ID, then explicitly select that provider.
 
 Approve a packaged script in the dashboard, then run:
 

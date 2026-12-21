@@ -74,9 +74,11 @@ approval, or revenue.
 - Dashboard binds to `127.0.0.1`, exposes credential presence and selected TTS
   provider but never key values, checks same-origin writes, and does not start
   rendering or publishing.
-- Scene TTS supports ElevenLabs, Cartesia, and silent FFmpeg mock audio. Audio
-  files are cached by scene text/provider settings and exact character usage is
-  stored per scene and aggregated on the video row.
+- Scene TTS supports local Kokoro-82M, ElevenLabs, Cartesia, and silent FFmpeg
+  mock audio. Kokoro is lazy-loaded from the optional `kokoro` dependency extra;
+  its language and voice settings participate in audio caching. Audio files are
+  cached by scene text/provider settings and exact character usage is stored per
+  scene and aggregated on the video row.
 - Stock scenes download landscape 1080p+ Pexels/Pixabay clips and record source,
   license, attribution, platform commercial flag, and a rights-review note in
   `asset_licenses`. Charts, evidence cards, and three thumbnails are generated
@@ -253,6 +255,23 @@ files.
   encode smoke test is skipped because FFmpeg/ffprobe are not installed.
   Python/JavaScript syntax, CLI help, `git diff --check`, and `pip check` pass.
   No paid API calls were made.
+
+### Kokoro local voiceover
+
+- Added the optional `kokoro` dependency extra and local Kokoro-82M synthesis.
+  Kokoro chunks are joined into 24 kHz WAV audio and encoded as per-scene MP3
+  files with FFmpeg; the model is loaded lazily and cached by language.
+- Added configurable `KOKORO_LANG` / `KOKORO_VOICE`, with American-English and
+  British-English examples, cache-key coverage, dependency preflight, and
+  regression tests for local generation, caching, chunk encoding, and character
+  accounting.
+- Kept mock and paid provider paths unchanged. Kokoro weights are Apache-2.0
+  licensed upstream; local voice generation does not remove possible Gemini or
+  stock-service costs.
+- Validation: `python -m pytest -q` passes 67 tests with one FFmpeg-dependent
+  smoke test skipped; focused TTS/render tests, Python compile, CLI help, and
+  `git diff --check` pass. Local Kokoro synthesis/rendering was not run because
+  Kokoro dependencies and FFmpeg/ffprobe are not installed.
 
 ## Next small steps
 

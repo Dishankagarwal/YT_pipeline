@@ -20,6 +20,7 @@ from yt_tier1_engine.db import (
 )
 from yt_tier1_engine.render import (
     _concat_segments,
+    _require_tts_credentials,
     _verify_final_video,
     build_approved_video,
     render_scene_segment,
@@ -67,6 +68,9 @@ def _script_json() -> str:
 
 class RenderWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
+        provider_environment = patch.dict("os.environ", {"TTS_PROVIDER": "mock"})
+        provider_environment.start()
+        self.addCleanup(provider_environment.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
         self.database_path = self.root / "pipeline.db"
@@ -93,6 +97,17 @@ class RenderWorkflowTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_kokoro_preflight_requires_local_modules_not_api_credentials(self) -> None:
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("yt_tier1_engine.render.find_spec", return_value=object()) as find_module,
+        ):
+            _require_tts_credentials("kokoro")
+        self.assertEqual(
+            [call.args[0] for call in find_module.call_args_list],
+            ["kokoro", "numpy", "soundfile"],
+        )
 
     def _mock_build_parts(self):
         def fake_thumbnails(*, script, output_dir):

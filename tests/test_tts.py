@@ -1,8 +1,12 @@
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import numpy as np
 
 from yt_tier1_engine.db import (
     create_topic,
@@ -155,6 +159,113 @@ class TtsTests(unittest.TestCase):
             result[0].tts_char_count,
             len(self.scenes[0]["narration"]),
         )
+
+    def test_kokoro_provider_is_local_cached_and_voice_aware(self) -> None:
+        def write_kokoro(_text: str, path: Path) -> None:
+            path.write_bytes(_fake_mp3())
+
+        with (
+            patch.dict(
+                "os.environ",
+                {"KOKORO_LANG": "a", "KOKORO_VOICE": "af_heart"},
+                clear=True,
+            ),
+            patch(
+                "yt_tier1_engine.tts._kokoro_audio",
+                side_effect=write_kokoro,
+            ) as synthesize,
+            patch("yt_tier1_engine.tts.urlopen") as urlopen_mock,
+        ):
+            result = generate_scene_audio(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                scenes=self.scenes,
+                output_dir=self.root / "audio",
+                provider="kokoro",
+            )
+            generate_scene_audio(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                scenes=self.scenes,
+                output_dir=self.root / "audio",
+                provider="kokoro",
+            )
+        self.assertEqual(synthesize.call_count, 1)
+        urlopen_mock.assert_not_called()
+        self.assertEqual(result[0].provider, "kokoro")
+        self.assertEqual(result[0].tts_char_count, len(self.scenes[0]["narration"]))
+
+        with (
+            patch.dict(
+                "os.environ",
+                {"KOKORO_LANG": "b", "KOKORO_VOICE": "bf_emma"},
+                clear=True,
+            ),
+            patch(
+                "yt_tier1_engine.tts._kokoro_audio",
+                side_effect=write_kokoro,
+            ) as synthesize,
+        ):
+            generate_scene_audio(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                scenes=self.scenes,
+                output_dir=self.root / "audio",
+                provider="kokoro",
+            )
+        synthesize.assert_called_once()
+
+    def test_kokoro_chunks_are_written_at_24khz_and_encoded_to_mp3(self) -> None:
+        output_path = self.root / "scene_1.tmp.mp3"
+
+        def generate_chunks(_text, voice):
+            self.assertEqual(voice, "bf_emma")
+            return iter(
+                [
+                    ("Hello", "həˈloʊ", np.array([0.1, 0.2], dtype=np.float32)),
+                    (" world", "wɝld", np.array([0.3, 0.4], dtype=np.float32)),
+                ]
+            )
+
+        def make_pipeline(lang_code):
+            self.assertEqual(lang_code, "b")
+            return generate_chunks
+
+        kokoro_module = types.ModuleType("kokoro")
+        kokoro_module.KPipeline = make_pipeline
+        soundfile_module = types.ModuleType("soundfile")
+
+        def write_wav(path, waveform, sample_rate, subtype):
+            Path(path).write_bytes(b"wav")
+            self.assertEqual(sample_rate, 24000)
+            self.assertEqual(subtype, "PCM_16")
+            self.assertTrue(
+                np.allclose(waveform, np.array([0.1, 0.2, 0.3, 0.4]))
+            )
+
+        soundfile_module.write = write_wav
+        from yt_tier1_engine.tts import _kokoro_audio, _kokoro_pipeline
+
+        _kokoro_pipeline.cache_clear()
+        try:
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"KOKORO_LANG": "b", "KOKORO_VOICE": "bf_emma"},
+                    clear=True,
+                ),
+                patch.dict(
+                    sys.modules,
+                    {"kokoro": kokoro_module, "soundfile": soundfile_module},
+                ),
+                patch("yt_tier1_engine.tts.subprocess.run") as ffmpeg,
+            ):
+                _kokoro_audio("Hello world", output_path)
+            ffmpeg.assert_called_once()
+            self.assertIn("libmp3lame", ffmpeg.call_args.args[0])
+            self.assertFalse(output_path.with_suffix(".wav").exists())
+        finally:
+            _kokoro_pipeline.cache_clear()
 
     def test_missing_paid_provider_key_fails_before_network_request(self) -> None:
         with (

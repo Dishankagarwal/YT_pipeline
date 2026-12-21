@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.error import HTTPError, URLError
@@ -171,6 +172,80 @@ def _mock_audio(narration: str, output_path: Path) -> None:
         raise RuntimeError(f"FFmpeg could not create mock TTS audio: {detail}") from error
 
 
+@lru_cache(maxsize=1)
+def _kokoro_pipeline(language_code: str) -> Any:
+    try:
+        from kokoro import KPipeline
+    except ImportError as error:
+        raise RuntimeError(
+            "Kokoro is not installed. Install it with "
+            '`python -m pip install -e ".[kokoro]"`.'
+        ) from error
+    return KPipeline(lang_code=language_code)
+
+
+def _kokoro_audio(narration: str, output_path: Path) -> None:
+    try:
+        import numpy as np
+        import soundfile as sf
+    except ImportError as error:
+        raise RuntimeError(
+            "Kokoro audio dependencies are missing. Install them with "
+            '`python -m pip install -e ".[kokoro]"`.'
+        ) from error
+
+    language_code = os.environ.get("KOKORO_LANG", "a").strip().lower()
+    voice = os.environ.get("KOKORO_VOICE", "af_heart").strip()
+    pipeline = _kokoro_pipeline(language_code)
+    chunks = []
+    for generated in pipeline(narration, voice=voice):
+        if not isinstance(generated, (tuple, list)) or len(generated) < 3:
+            raise RuntimeError("Kokoro returned an unexpected audio chunk.")
+        audio = generated[2]
+        if hasattr(audio, "detach"):
+            audio = audio.detach().cpu().numpy()
+        chunk = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if chunk.size:
+            chunks.append(chunk)
+    if not chunks:
+        raise RuntimeError("Kokoro returned no audio for the scene.")
+
+    waveform = np.concatenate(chunks)
+    if not np.isfinite(waveform).all() or float(np.max(np.abs(waveform))) < 1e-5:
+        raise RuntimeError("Kokoro returned invalid or silent scene audio.")
+
+    wav_path = output_path.with_suffix(".wav")
+    try:
+        sf.write(str(wav_path), waveform, 24000, subtype="PCM_16")
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(wav_path),
+            "-codec:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-y",
+            str(output_path),
+        ]
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "Kokoro requires FFmpeg with libmp3lame to encode scene MP3 files."
+            ) from error
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or error.stdout or "").strip()[-1000:]
+            raise RuntimeError(
+                f"FFmpeg could not encode Kokoro audio: {detail}"
+            ) from error
+    finally:
+        wav_path.unlink(missing_ok=True)
+
+
 def generate_scene_audio(
     *,
     database_path: str | Path,
@@ -183,9 +258,9 @@ def generate_scene_audio(
 ) -> list[SceneAudio]:
     """Create or reuse one verified MP3 per script scene, persisting exact text counts."""
     selected_provider = (provider or os.environ.get("TTS_PROVIDER", "mock")).strip().lower()
-    if selected_provider not in {"mock", "elevenlabs", "cartesia"}:
+    if selected_provider not in {"mock", "kokoro", "elevenlabs", "cartesia"}:
         raise ValueError(
-            "TTS_PROVIDER must be one of: mock, elevenlabs, cartesia."
+            "TTS_PROVIDER must be one of: mock, kokoro, elevenlabs, cartesia."
         )
 
     if selected_provider == "elevenlabs":
@@ -203,7 +278,14 @@ def generate_scene_audio(
         "provider": selected_provider,
         "voice_id": voice_id or "silent-mock",
     }
-    if selected_provider == "elevenlabs":
+    if selected_provider == "kokoro":
+        settings.update(
+            model_id="Kokoro-82M",
+            language_code=os.environ.get("KOKORO_LANG", "a").strip().lower(),
+            voice=os.environ.get("KOKORO_VOICE", "af_heart").strip(),
+            output_format="mp3_24000_128",
+        )
+    elif selected_provider == "elevenlabs":
         settings.update(
             model_id=os.environ.get("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2"),
             output_format=os.environ.get("ELEVENLABS_OUTPUT_FORMAT", "mp3_44100_128"),
@@ -262,6 +344,8 @@ def generate_scene_audio(
         try:
             if selected_provider == "mock":
                 _mock_audio(narration, temporary)
+            elif selected_provider == "kokoro":
+                _kokoro_audio(narration, temporary)
             elif selected_provider == "elevenlabs":
                 temporary.write_bytes(
                     _elevenlabs_audio(narration, api_key or "", voice_id or "")

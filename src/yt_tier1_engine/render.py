@@ -58,7 +58,7 @@ def _require_media_tools(tts_provider: str) -> None:
     except (OSError, subprocess.CalledProcessError) as error:
         raise RuntimeError(f"Unable to inspect FFmpeg installation: {error}") from error
     required_encoders = {"libx264", "aac"}
-    if tts_provider == "mock":
+    if tts_provider in {"mock", "kokoro"}:
         required_encoders.add("libmp3lame")
     missing_encoders = sorted(
         encoder for encoder in required_encoders if encoder not in encoders
@@ -73,6 +73,19 @@ def _require_tts_credentials(provider: str) -> None:
     normalized = provider.strip().lower()
     if normalized == "mock":
         return
+    if normalized == "kokoro":
+        missing = [
+            module
+            for module in ("kokoro", "numpy", "soundfile")
+            if find_spec(module) is None
+        ]
+        if missing:
+            raise RuntimeError(
+                "Kokoro dependencies are not installed ("
+                + ", ".join(missing)
+                + '). Install with `python -m pip install -e ".[kokoro]"`.'
+            )
+        return
     if normalized == "elevenlabs":
         if not os.environ.get("ELEVENLABS_API_KEY"):
             raise RuntimeError("ELEVENLABS_API_KEY is required for ElevenLabs TTS.")
@@ -85,7 +98,9 @@ def _require_tts_credentials(provider: str) -> None:
         if not os.environ.get("CARTESIA_VOICE_ID"):
             raise RuntimeError("CARTESIA_VOICE_ID is required for Cartesia TTS.")
         return
-    raise ValueError("TTS_PROVIDER must be one of: mock, elevenlabs, cartesia.")
+    raise ValueError(
+        "TTS_PROVIDER must be one of: mock, kokoro, elevenlabs, cartesia."
+    )
 
 
 def _run(command: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
