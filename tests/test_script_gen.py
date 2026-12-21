@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -147,6 +148,30 @@ class ScriptGenerationTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
+    def _replace_dossier(self, dossier: dict) -> None:
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.execute(
+                "UPDATE dossiers SET dossier_json = ? WHERE video_id = ?",
+                (json.dumps(dossier), self.video_id),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+    def _package_with_fact_ref(self, fact_ref: str) -> dict:
+        package = package_payload(self.hook)
+        package["hook_fact_ref"] = fact_ref
+        for concept in package["thumbnail_concepts"]:
+            concept["fact_ref"] = fact_ref
+        return package
+
+    def _body_with_fact_ref(self, fact_ref: str) -> dict:
+        body = body_payload(self.hook)
+        for scene in body["scenes"]:
+            scene["claim_refs"] = [fact_ref]
+        return body
+
     @patch("yt_tier1_engine.script_gen.genai.Client")
     def test_generates_cited_script_package_and_leaves_it_for_human_review(
         self, client_factory
@@ -179,6 +204,11 @@ class ScriptGenerationTests(unittest.TestCase):
             self.dossier["source_urls"],
         )
         self.assertTrue(artifact["human_review_required"])
+        self.assertTrue(artifact["fact_check_required"])
+        self.assertTrue(
+            any("Fact-check required before Gate 1 approval" in flag
+                for flag in artifact["review_flags"])
+        )
         self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
         self.assertEqual(
             get_script_package(self.database_path, self.video_id),
@@ -193,6 +223,93 @@ class ScriptGenerationTests(unittest.TestCase):
             self.assertNotIn("additionalProperties", schema)
             self.assertNotIn("additional_properties", schema)
         client.close.assert_called_once()
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_all_uncorroborated_dossier_auto_allows_draft_and_persists_warning(
+        self, client_factory
+    ) -> None:
+        all_uncorroborated = json.loads(json.dumps(self.dossier))
+        evidence = all_uncorroborated["claims"] + all_uncorroborated["timeline"]
+        evidence += all_uncorroborated["counter_arguments"]
+        evidence += [
+            point
+            for dataset in all_uncorroborated["chart_datasets"]
+            for point in dataset["points"]
+        ]
+        for item in evidence:
+            item["corroborated"] = False
+            item["uncertainty_flag"] = "Source URL blocked automated fetch."
+        self._replace_dossier(all_uncorroborated)
+
+        client = client_factory.return_value
+        client.models.generate_content.side_effect = [
+            SimpleNamespace(text=json.dumps(package_payload(self.hook))),
+            SimpleNamespace(text=json.dumps(body_payload(self.hook))),
+        ]
+        script_path = generate_script(
+            database_path=self.database_path,
+            video_id=self.video_id,
+            config_path=self.config_path,
+            api_key="gemini-key",
+            output_dir=self.root / "runs",
+            weekly_feedback_path=self.root / "weekly_feedback.md",
+        )
+
+        artifact = json.loads(script_path.read_text(encoding="utf-8"))
+        self.assertTrue(artifact["fact_check_required"])
+        self.assertTrue(
+            any("Fact-check required before Gate 1 approval" in flag
+                for flag in artifact["review_flags"])
+        )
+        self.assertIn(
+            "Uncorroborated facts may be used only when necessary",
+            client.models.generate_content.call_args_list[0].kwargs["contents"],
+        )
+        self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_flag_allows_mixed_dossier_uncorroborated_packaging_facts(
+        self, client_factory
+    ) -> None:
+        client = client_factory.return_value
+        client.models.generate_content.side_effect = [
+            SimpleNamespace(text=json.dumps(self._package_with_fact_ref("fact_2"))),
+            SimpleNamespace(text=json.dumps(self._body_with_fact_ref("fact_2"))),
+        ]
+
+        script_path = generate_script(
+            database_path=self.database_path,
+            video_id=self.video_id,
+            config_path=self.config_path,
+            api_key="gemini-key",
+            output_dir=self.root / "runs",
+            weekly_feedback_path=self.root / "weekly_feedback.md",
+            allow_uncorroborated=True,
+        )
+
+        artifact = json.loads(script_path.read_text(encoding="utf-8"))
+        self.assertTrue(artifact["fact_check_required"])
+        self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_mixed_dossier_still_requires_explicit_flag(
+        self, client_factory
+    ) -> None:
+        client_factory.return_value.models.generate_content.return_value = SimpleNamespace(
+            text=json.dumps(self._package_with_fact_ref("fact_2"))
+        )
+
+        with self.assertRaisesRegex(ValueError, "must be corroborated"):
+            generate_script(
+                database_path=self.database_path,
+                video_id=self.video_id,
+                config_path=self.config_path,
+                api_key="gemini-key",
+                output_dir=self.root / "runs",
+                weekly_feedback_path=self.root / "weekly_feedback.md",
+            )
+
+        self.assertEqual(list_videos(self.database_path)[0].status, "RESEARCHED")
 
     @patch("yt_tier1_engine.script_gen.genai.Client")
     def test_rejects_unknown_chart_dataset_without_advancing_state(

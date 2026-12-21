@@ -93,6 +93,11 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Wikimedia Commons fallback", page)
         self.assertIn("Content-Security-Policy", headers)
 
+        status, app_script, _ = self._request("/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn("Draft with uncorroborated facts", app_script)
+        self.assertIn("Gate 1 fact-check required", app_script)
+
         status, overview, _ = self._request("/api/overview")
         self.assertEqual(status, 200)
         self.assertEqual(overview["total"], 1)
@@ -160,6 +165,32 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertIn("requires DISCOVERED status", response["error"])
         self.assertEqual(self.jobs.list(), [])
+
+    @patch(
+        "yt_tier1_engine.dashboard.generate_script",
+        return_value=Path("script.json"),
+    )
+    def test_dashboard_draft_enables_uncorroborated_facts(
+        self, generate_script_mock
+    ) -> None:
+        transition_video(self.database_path, self.video_id, "RESEARCHED")
+        status, response, _ = self._request(
+            f"/api/videos/{self.video_id}/draft",
+            method="POST",
+            payload={},
+        )
+
+        self.assertEqual(status, 202)
+        job_id = response["job"]["job_id"]
+        for _ in range(100):
+            job = self.jobs.get(job_id)
+            if job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(job["status"], "succeeded")
+        self.assertTrue(
+            generate_script_mock.call_args.kwargs["allow_uncorroborated"]
+        )
 
     def test_manual_topic_duplicate_is_reported_as_conflict(self) -> None:
         status, response, _ = self._request(

@@ -69,6 +69,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=Path("data/weekly_feedback.md"),
         help="Optional analytics feedback file",
     )
+    draft.add_argument(
+        "--allow-uncorroborated",
+        action="store_true",
+        help="Allow uncorroborated dossier facts in the draft; the package will require fact-checking",
+    )
 
     dashboard = commands.add_parser(
         "dashboard", help="Run the local topic and video review dashboard"
@@ -139,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                 api_key=os.environ.get("GEMINI_API_KEY"),
                 output_dir=args.output_dir,
                 weekly_feedback_path=args.feedback,
+                allow_uncorroborated=args.allow_uncorroborated,
             )
             print(f"Script package complete: {script_path}")
             return 0

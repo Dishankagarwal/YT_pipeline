@@ -68,18 +68,23 @@ identifying contact string for SEC requests. Ingestion also uses configured free
 feeds, scores candidates with Gemini, and prints the IDs of queued videos.
 
 The `research` command is the one-video live test: it selects the highest-scored
-`DISCOVERED` topic (or accepts an explicit `--video-id`) and calls Gemini with
-native Google Search grounding once, retries 429 rate-limit responses with
-bounded exponential backoff, extracts the original and top grounded pages with
-trafilatura, validates the structured result locally with Pydantic, stores
+`DISCOVERED` topic (or accepts an explicit `--video-id`) and first tries Gemini
+with native Google Search grounding, retries 429 rate-limit responses with
+bounded exponential backoff, and tries the remaining configured research
+models. If grounding quota is exhausted, it fetches the topic's primary source
+with browser request headers and trafilatura, then asks `gemini-2.5-flash` for a
+source-only dossier without Google Search. If the primary URL is blocked, the
+RSS title and summary can still produce a clearly labeled summary-only draft;
+every evidence item is marked uncorroborated and requires manual fact-checking.
+It validates the structured result locally with Pydantic, stores
 `data/runs/<video-id>/dossier.json`, and advances the video to `RESEARCHED`.
 Model chains are ordered in `config/niche_config.yaml`. Topic scoring starts with
 the high-throughput `gemini-3.5-flash-lite`; grounded research starts with the
 stronger `gemini-3.8-flash`. On 429 / `RESOURCE_EXHAUSTED`, the client retries
 with bounded backoff, then advances through the remaining configured models.
 Script generation uses its own configured chain with the same failover policy.
-Other API errors do not trigger failover. Google Search grounding may have
-separate quotas or billing from model RPM/RPD limits.
+Other API errors do not trigger the direct-source fallback. Google Search
+grounding may have separate quotas or billing from model RPM/RPD limits.
 API-backed scoring and research can incur usage charges. Claims carry source
 URLs, corroboration status, and uncertainty flags; model output is not a
 substitute for editorial verification.
@@ -88,6 +93,7 @@ substitute for editorial verification.
 
 ```powershell
 python -m yt_tier1_engine draft --video-id 1
+python -m yt_tier1_engine draft --video-id 1 --allow-uncorroborated
 ```
 
 `draft` requires a saved `RESEARCHED` dossier and `GEMINI_API_KEY`. It runs a
@@ -101,6 +107,11 @@ future drafts.
 The output is `data/runs/<video-id>/script.json`; the database advances to
 `PACKAGED`, not `SCRIPT_APPROVED`. Review and approve it in the local dashboard
 before any future rendering workflow. This command does not start TTS or rendering.
+If the dossier has some corroborated facts, uncorroborated facts in packaging
+require `--allow-uncorroborated`. A dossier with no corroborated facts may
+proceed automatically, but the saved package sets `fact_check_required` and
+adds a Gate 1 review warning. The dashboard enables this option with a visible
+single-source warning; fact-check the script before approval.
 
 ## Local dashboard
 

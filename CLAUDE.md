@@ -33,8 +33,8 @@ approval, or revenue.
   - `yt-tier1 queue`
   - `yt-tier1 research [--video-id <id>]` (defaults to the highest-scored
     `DISCOVERED` topic)
-  - `yt-tier1 draft [--video-id <id>]` (defaults to the highest-scored
-    `RESEARCHED` topic)
+  - `yt-tier1 draft [--video-id <id>] [--allow-uncorroborated]` (defaults to
+    the highest-scored `RESEARCHED` topic)
   - `python -m yt_tier1_engine` is the portable entry point if the installed
     scripts directory is not on `PATH`.
 - The default database path is `data/pipeline.db`; override it with
@@ -56,21 +56,28 @@ approval, or revenue.
   stronger Flash models, then falls back to Flash-Lite models. Script generation
   uses its own similarly ordered chain. Only 429 / `RESOURCE_EXHAUSTED` errors
   trigger retry and model failover.
-- Research uses one Gemini Google Search-grounded request per video, with bounded
-  exponential retries for 429 responses, and trafilatura extracts the topic and
-  top grounded source pages. Pydantic validates claim-level
-  source/corroboration/uncertainty fields locally.
-- The structured dossier citations are checked against URLs returned in Gemini's
-  grounding metadata; unsupported URLs abort without advancing state.
+- Research first uses Gemini Google Search grounding with bounded quota retries
+  and configured model failover. If grounding quota is exhausted, it extracts the
+  topic's primary source with browser headers and trafilatura, then retries
+  dossier generation with `gemini-2.5-flash` without search tools. If that URL is
+  blocked, an RSS title/summary-only draft is permitted and all evidence is
+  marked uncorroborated with the exact manual-fact-check uncertainty flag.
+- Pydantic validates claim-level source/corroboration/uncertainty fields locally.
+  Dossier citations are checked against fetched or grounding-metadata URLs;
+  unsupported URLs abort without advancing state.
 - Successful research persists a JSON dossier and advances its video to
   `RESEARCHED` atomically.
 - Script generation uses a packaging pass followed by a dossier-grounded body
   pass, persists `script.json` and advances `RESEARCHED` -> `PACKAGED`.
 - Script scenes cite dossier claim references; chart specs and description
-  sources are copied from the dossier. Generated scripts remain unapproved.
+  sources are copied from the dossier. Generated scripts remain unapproved and
+  persist `fact_check_required` when any dossier evidence is uncorroborated.
 - A local Python-served dashboard supports topic submission, workflow metrics,
   background ingest/research/draft jobs, dossier/script review, and explicit
   `PACKAGED` -> `SCRIPT_APPROVED` human approval.
+- Script drafting accepts `--allow-uncorroborated`; dossiers with no
+  corroborated facts are allowed automatically. The dashboard enables the
+  override with a visible warning, and Gate 1 displays the saved fact-check flag.
 - Dashboard binds to `127.0.0.1`, exposes credential presence and selected TTS
   provider but never key values, checks same-origin writes, and does not start
   rendering or publishing. The responsive dashboard presents topic discovery,
@@ -312,6 +319,47 @@ files.
   overview API return successfully, queue selection exposes the research action,
   desktop and mobile layouts are responsive, JavaScript syntax, Python compile,
   and `git diff --check` pass.
+
+### 2026-12-21 — Grounding quota direct-source fallback
+
+- When grounded research exhausts retries and configured models on 429 /
+  `RESOURCE_EXHAUSTED`, log a warning and extract the topic's primary source with
+  trafilatura before requesting a structured dossier from `gemini-2.5-flash`
+  without Google Search.
+- Enforce uncorroborated status and uncertainty flags for single-source claims,
+  timeline entries, counter-arguments, and chart points. Citation checks remain
+  limited to fetched source URLs; non-quota failures remain explicit.
+- Updated README workflow notes and added regression coverage for quota fallback,
+  no-tool structured generation, citation limits, and all evidence entry types.
+- Validation: `python -m pytest -q` passes 72 tests with 1 skipped; `git diff
+  --check` passes. No live Gemini calls were made.
+
+### 2026-12-21 — Blocked-source research fallback
+
+- Added browser-style `User-Agent`, `Accept`, and `Accept-Language` headers for
+  urllib source reads, with a trafilatura fetch retry configured with the
+  identifying User-Agent.
+- When both fetch paths fail, direct-source research can use the RSS title and
+  summary for a draft. Every evidence item is forced uncorroborated with the
+  required manual-fact-check uncertainty flag; missing summaries still fail
+  explicitly.
+- Added mocked tests for request headers and HTTP 405 -> RSS summary fallback.
+- Validation: focused research tests pass (13); `python -m pytest -q` passes
+  74 tests with 1 skipped. `git diff --check` passes; no live Gemini requests
+  were made.
+
+### 2026-12-21 — Single-source script drafting
+
+- Added `--allow-uncorroborated` for script generation while retaining the
+  packaging guard for mixed dossiers by default. Dossiers with no corroborated
+  evidence proceed automatically.
+- Persisted `fact_check_required` and a review flag on script packages whenever
+  dossier evidence is uncorroborated. The dashboard's draft action enables the
+  override, labels single-source drafts, and displays a Gate 1 fact-check warning.
+- Added generator, CLI, and dashboard regression tests.
+- Validation: `python -m pytest -q` passes 79 tests with 1 skipped;
+  dashboard JavaScript syntax and `git diff --check` pass. No live Gemini calls
+  were made.
 
 ## Next small steps
 

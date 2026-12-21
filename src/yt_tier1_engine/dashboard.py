@@ -311,6 +311,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 config_path=self.state.config_path,
                 api_key=os.environ.get("GEMINI_API_KEY"),
                 output_dir=self.state.output_dir,
+                allow_uncorroborated=True,
             )
         return self.state.jobs.submit(operation, video_id, action)
 

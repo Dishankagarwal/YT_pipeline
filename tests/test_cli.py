@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from yt_tier1_engine.cli import _load_environment, main
+from yt_tier1_engine.cli import _build_parser, _load_environment, main
 
 
 class CliTests(unittest.TestCase):
@@ -162,6 +162,7 @@ class CliTests(unittest.TestCase):
                         "config/niche_config.yaml",
                         "--output-dir",
                         str(self.temp_dir.name),
+                        "--allow-uncorroborated",
                     ]
                 )
 
@@ -171,6 +172,13 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             generate_script_mock.call_args.kwargs["api_key"], "gemini-test-key"
         )
+        self.assertTrue(
+            generate_script_mock.call_args.kwargs["allow_uncorroborated"]
+        )
+
+    def test_draft_flag_defaults_to_false(self) -> None:
+        args = _build_parser().parse_args(["draft"])
+        self.assertFalse(args.allow_uncorroborated)
 
     @patch("yt_tier1_engine.render.build_approved_video")
     def test_build_command_requires_video_id_and_reports_artifacts(self, build_mock) -> None:

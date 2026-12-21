@@ -204,15 +204,29 @@ function renderDetail(data) {
   titleBlock.append(meta);
   header.append(titleBlock);
   content.append(header);
+  const hasUncorroboratedEvidence = dossierHasUncorroboratedEvidence(data.dossier);
+  if (data.status === "RESEARCHED" && hasUncorroboratedEvidence) {
+    content.append(node(
+      "p",
+      "review-banner",
+      "Single-source evidence is present. Draft generation can use it, but Gate 1 will require fact-checking before approval.",
+    ));
+  }
   if (data.status === "PACKAGED") {
-    content.append(node("p", "review-banner", "Human review required: check factual claims, citations, narration, and visual direction before approving."));
+    const warning = data.script?.fact_check_required
+      ? "Gate 1 fact-check required: verify uncorroborated claims and chart data before approving."
+      : "Human review required: check factual claims, citations, narration, and visual direction before approving.";
+    content.append(node("p", "review-banner", warning));
   }
   const actions = node("div", "detail-actions");
   if (data.status === "DISCOVERED") {
     actions.append(actionButton("Research this topic", "research", data.video_id, "button-primary"));
   }
   if (data.status === "RESEARCHED") {
-    actions.append(actionButton("Generate script package", "draft", data.video_id, "button-primary"));
+    const label = hasUncorroboratedEvidence
+      ? "Draft with uncorroborated facts"
+      : "Generate script package";
+    actions.append(actionButton(label, "draft", data.video_id, "button-primary"));
   }
   if (data.status === "PACKAGED") {
     actions.append(actionButton("Approve script", "approve-script", data.video_id, "button-warning"));
@@ -230,6 +244,17 @@ function renderDetail(data) {
     content.append(section);
   }
   panel.append(content);
+}
+
+function dossierHasUncorroboratedEvidence(dossier) {
+  if (!dossier) return false;
+  const evidence = [
+    ...(dossier.claims || []),
+    ...(dossier.timeline || []),
+    ...(dossier.counter_arguments || []),
+    ...(dossier.chart_datasets || []).flatMap((dataset) => dataset.points || []),
+  ];
+  return evidence.some((item) => item?.corroborated === false);
 }
 
 function actionButton(label, action, videoId, className) {
