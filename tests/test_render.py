@@ -21,6 +21,7 @@ from yt_tier1_engine.db import (
 from yt_tier1_engine.render import (
     _concat_segments,
     _require_tts_credentials,
+    _zoompan_filter,
     _verify_final_video,
     build_approved_video,
     render_scene_segment,
@@ -108,6 +109,42 @@ class RenderWorkflowTests(unittest.TestCase):
             [call.args[0] for call in find_module.call_args_list],
             ["kokoro", "numpy", "soundfile"],
         )
+
+    def test_long_scenes_alternate_zoom_motion_every_ten_seconds(self) -> None:
+        zoompan = _zoompan_filter()
+        self.assertIn("floor(on/300)", zoompan)
+        self.assertIn("min(1+mod(on,300)*0.00027,1.08)", zoompan)
+        self.assertIn("max(1.08-mod(on,300)*0.00027,1.0)", zoompan)
+        self.assertIn("0.3,0.7", zoompan)
+
+    def test_render_uses_alternating_zoompan_for_stills(self) -> None:
+        audio = SceneAudio(
+            scene_id=1,
+            audio_path=self.run_dir / "scene_1.mp3",
+            narration="A longer narration.",
+            tts_char_count=19,
+            provider="mock",
+        )
+        visual = SceneVisual(1, self.run_dir / "scene_1.png", False)
+
+        def fake_run(command):
+            Path(command[-1]).write_bytes(b"encoded segment")
+
+        output = self.run_dir / "scene_1.mp4"
+        with patch("yt_tier1_engine.render._run", side_effect=fake_run) as run_mock:
+            render_scene_segment(
+                audio=audio,
+                visual=visual,
+                duration=10.0,
+                output_path=output,
+            )
+
+        filter_graph = run_mock.call_args.args[0][
+            run_mock.call_args.args[0].index("-filter_complex") + 1
+        ]
+        self.assertIn("floor(on/300)", filter_graph)
+        self.assertIn("max(1.08-mod(on,300)*0.00027,1.0)", filter_graph)
+        self.assertTrue(output.is_file())
 
     def _mock_build_parts(self):
         def fake_thumbnails(*, script, output_dir):

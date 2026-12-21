@@ -80,6 +80,46 @@ def _value(scene: Any, name: str) -> Any:
     return getattr(scene, name)
 
 
+def _optional_value(scene: Any, name: str, default: Any = None) -> Any:
+    if isinstance(scene, dict):
+        return scene.get(name, default)
+    return getattr(scene, name, default)
+
+
+_SEARCH_STOP_WORDS = {
+    "a", "an", "and", "at", "b-roll", "by", "cinematic", "clip", "footage",
+    "for", "from", "in", "of", "on", "shot", "show", "showing", "the", "video",
+    "with",
+}
+
+
+def _visual_search_query(scene: Any, selected_title: str) -> str:
+    search_terms = _optional_value(scene, "visual_search_terms")
+    sources = (
+        [str(search_terms)]
+        if search_terms
+        else [
+            str(_optional_value(scene, "visual_brief", "")),
+            selected_title,
+        ]
+    )
+    words: list[str] = []
+    seen: set[str] = set()
+    for source in sources:
+        for word in re.findall(r"[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*", source):
+            normalized = word.casefold()
+            if normalized not in _SEARCH_STOP_WORDS and normalized not in seen:
+                words.append(word)
+                seen.add(normalized)
+            if len(words) == 4:
+                break
+        if len(words) == 4:
+            break
+    while len(words) < 2:
+        words.append(("technology", "company")[len(words) % 2])
+    return " ".join(words)
+
+
 def _http_json(url: str, headers: dict[str, str] | None = None) -> dict[str, Any]:
     request = Request(
         url,
@@ -667,21 +707,64 @@ def _render_chart(scene: Any, selected_title: str, dossier: dict[str, Any], path
         axis.plot(x_values, values, color="#70d8a7", linewidth=4, marker="o", markersize=11)
     else:
         axis.scatter(x_values, values, color="#70d8a7", s=140)
-    axis.set_xticks(x_values, labels, color="#dce6f2", fontsize=13)
-    axis.tick_params(axis="y", colors="#b8c5d5", labelsize=12)
+    axis.margins(y=0.18)
+    unit = str(chart.get("unit", ""))
+    for x_value, value in zip(x_values, values):
+        axis.annotate(
+            _chart_value_label(value, unit),
+            (x_value, value),
+            xytext=(0, 14),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            color="#f0f4fa",
+            fontsize=20,
+            fontweight="bold",
+            clip_on=False,
+        )
+    axis.set_xticks(x_values, labels, color="#dce6f2", fontsize=19)
+    axis.tick_params(axis="y", colors="#b8c5d5", labelsize=17)
     axis.grid(axis="y", color="#435064", alpha=0.55, linewidth=1)
     axis.set_axisbelow(True)
-    axis.set_ylabel(str(chart.get("unit", "")), color="#b8c5d5", fontsize=14)
-    axis.set_title(str(chart.get("title") or selected_title), color="#f0f4fa", fontsize=26, pad=24)
+    axis.set_ylabel(unit, color="#b8c5d5", fontsize=21)
+    axis.set_title(str(chart.get("title") or selected_title), color="#f0f4fa", fontsize=34, pad=28)
     for spine in axis.spines.values():
         spine.set_color("#435064")
     urls = _source_urls(scene, dossier)
     footer = "Sources: " + " | ".join(urls[:3])
-    figure.text(0.06, 0.035, footer[:260], color="#a6b5c7", fontsize=9, wrap=True)
+    figure.text(0.06, 0.035, footer[:260], color="#a6b5c7", fontsize=14, wrap=True)
     figure.subplots_adjust(left=0.08, right=0.97, top=0.90, bottom=0.18)
     path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(path, dpi=100, facecolor=figure.get_facecolor())
     plt.close(figure)
+
+
+def _chart_value_label(value: float, unit: str) -> str:
+    normalized_unit = unit.strip().casefold()
+    if normalized_unit in {"%", "percent", "percentage"}:
+        return f"{value:,.1f}%"
+    if normalized_unit in {"$", "usd"}:
+        return f"${value:,.1f}"
+    return f"{value:,.1f}"
+
+
+def _evidence_card_copy(scene: Any, selected_title: str) -> tuple[str, str]:
+    headline = " ".join(str(_optional_value(scene, "on_screen_text", "")).split())
+    if not headline:
+        headline = " ".join(selected_title.split()[:8])
+    headline_words = headline.split()
+    if len(headline_words) < 3:
+        headline = "A Key Decision"
+        headline_words = headline.split()
+    headline = " ".join(headline_words[:8])
+
+    takeaway = " ".join(str(_optional_value(scene, "key_takeaway", "")).split())
+    if not takeaway:
+        takeaway = "Review the cited evidence for context."
+    words = takeaway.split()
+    if len(words) > 20:
+        takeaway = " ".join(words[:20]).rstrip(".,;:") + "…"
+    return headline, takeaway
 
 
 def _render_evidence_card(
@@ -695,61 +778,28 @@ def _render_evidence_card(
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((70, 70, 1850, 1010), radius=42, fill="#172333", outline="#33465d", width=3)
     draw.rounded_rectangle((105, 105, 1815, 120), radius=7, fill="#70d8a7")
-    scene_type = str(_value(scene, "visual_type")).upper().replace("_", " ")
-    draw.text((135, 175), scene_type, font=_font(23, True), fill="#70d8a7")
-    draw.text((135, 235), selected_title[:100], font=_font(42, True), fill="#f2f5fa")
-    draw.line((135, 315, 1780, 315), fill="#35465b", width=2)
-    visual_brief = str(_value(scene, "visual_brief"))
-    narration = str(_value(scene, "narration"))
-    content_x = 140
-    content_width = 1580
-    if scene_type == "CALLOUT CARD":
-        content_x = 230
-        content_width = 1450
-        draw.line((160, 390, 160, 825), fill="#70d8a7", width=6)
-        draw.ellipse((140, 370, 180, 410), fill="#70d8a7")
-        draw.ellipse((146, 790, 174, 818), fill="#f0bd69")
-        draw.text(
-            (205, 350),
-            f"KEY BEAT  {int(_value(scene, 'scene_id')):02}",
-            font=_font(20, True),
-            fill="#70d8a7",
-        )
+    headline, takeaway = _evidence_card_copy(scene, selected_title)
     y = _draw_wrapped(
         draw,
-        visual_brief,
-        (content_x, 405 if scene_type == "CALLOUT CARD" else 370),
-        _font(55, True),
-        "#e8eef6",
-        content_width,
-        72,
-        max_lines=5,
+        headline,
+        (160, 300),
+        _font(76, True),
+        "#f2f5fa",
+        1580,
+        96,
+        max_lines=2,
     )
-    detail = narration if narration.casefold() != visual_brief.casefold() else ""
-    if detail:
-        _draw_wrapped(
-            draw,
-            detail,
-            (content_x, min(y + 55, 790)),
-            _font(29),
-            "#aebdd0",
-            content_width,
-            43,
-            max_lines=4,
-        )
-    urls = _source_urls(scene, dossier)
-    if urls:
-        draw.text((140, 910), "SOURCE", font=_font(18, True), fill="#70d8a7")
-        _draw_wrapped(
-            draw,
-            " · ".join(urls[:2]),
-            (250, 905),
-            _font(17),
-            "#9cb0c6",
-            1470,
-            26,
-            max_lines=2,
-        )
+    draw.line((160, y + 35, 1760, y + 35), fill="#35465b", width=3)
+    _draw_wrapped(
+        draw,
+        takeaway,
+        (160, y + 90),
+        _font(42),
+        "#b9c9dc",
+        1550,
+        62,
+        max_lines=3,
+    )
     image.save(path, format="PNG", optimize=True)
 
 
@@ -778,7 +828,7 @@ def render_scene_visuals(
                 database_path=database_path,
                 video_id=video_id,
                 scene_id=scene_id,
-                query=f"{selected_title} {_value(scene, 'visual_brief')}",
+                query=_visual_search_query(scene, selected_title),
                 output_dir=visual_directory,
                 pexels_api_key=pexels_api_key,
                 pixabay_api_key=pixabay_api_key,

@@ -109,6 +109,13 @@ def body_payload(hook: str, invalid_chart_ref: bool = False) -> dict:
                 "narration": narration,
                 "visual_type": visual_type,
                 "visual_brief": f"Show supporting evidence for scene {scene_id}.",
+                "visual_search_terms": (
+                    "server room infrastructure"
+                    if visual_type == "stock_video"
+                    else None
+                ),
+                "on_screen_text": "The strategic turning point",
+                "key_takeaway": "The company redirected investment toward its strongest product line.",
                 "claim_refs": ["fact_1"],
                 "chart_dataset_ref": (
                     "chart_missing"
@@ -209,6 +216,24 @@ class ScriptGenerationTests(unittest.TestCase):
             any("Fact-check required before Gate 1 approval" in flag
                 for flag in artifact["review_flags"])
         )
+        self.assertEqual(len(artifact["review_flags"]), 1)
+        self.assertEqual(
+            artifact["scenes"][5]["visual_search_terms"],
+            "server room infrastructure",
+        )
+        self.assertEqual(
+            artifact["scenes"][5]["on_screen_text"],
+            "The strategic turning point",
+        )
+        for scene in artifact["scenes"]:
+            self.assertGreaterEqual(len(scene["on_screen_text"].split()), 3)
+            self.assertLessEqual(len(scene["on_screen_text"].split()), 8)
+            self.assertLessEqual(len(scene["key_takeaway"].split()), 20)
+            if scene["visual_type"] == "stock_video":
+                self.assertIn(
+                    len(scene["visual_search_terms"].split()),
+                    range(2, 5),
+                )
         self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
         self.assertEqual(
             get_script_package(self.database_path, self.video_id),
@@ -265,6 +290,13 @@ class ScriptGenerationTests(unittest.TestCase):
             "Uncorroborated facts may be used only when necessary",
             client.models.generate_content.call_args_list[0].kwargs["contents"],
         )
+        self.assertIn(
+            "one brief, natural single-source caveat",
+            client.models.generate_content.call_args_list[0].kwargs["contents"],
+        )
+        body_prompt = client.models.generate_content.call_args_list[1].kwargs["contents"]
+        self.assertIn("do not repeat it", body_prompt.casefold())
+        self.assertIn("2-4 plain search keywords", body_prompt)
         self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
 
     @patch("yt_tier1_engine.script_gen.genai.Client")

@@ -15,9 +15,13 @@ from yt_tier1_engine.db import (
     initialize_database,
 )
 from yt_tier1_engine.visuals import (
+    _chart_value_label,
     _commons_candidates,
+    _evidence_card_copy,
     _pexels_candidates,
+    _render_chart,
     _safe_media_url,
+    _visual_search_query,
     fetch_stock_clip,
     generate_thumbnails,
     render_scene_visuals,
@@ -311,6 +315,59 @@ class VisualsTests(unittest.TestCase):
         self.assertIn("fallback", outputs[5].media_path.name)
         with Image.open(outputs[5].media_path) as image:
             self.assertEqual(image.size, (1920, 1080))
+
+    def test_stock_queries_and_fallback_cards_use_concise_scene_copy(self) -> None:
+        scene = {
+            "visual_search_terms": "computer chip server room",
+            "visual_brief": "Cinematic B-roll of an advanced computer chip factory.",
+            "on_screen_text": "The chip race accelerates",
+            "key_takeaway": "Capacity decisions shaped the next generation of products.",
+            "narration": "This long narration should never be printed on the card.",
+        }
+        self.assertEqual(
+            _visual_search_query(scene, "A long technology company title"),
+            "computer chip server room",
+        )
+        headline, takeaway = _evidence_card_copy(scene, "A long technology company title")
+        self.assertEqual(headline, "The chip race accelerates")
+        self.assertEqual(
+            takeaway,
+            "Capacity decisions shaped the next generation of products.",
+        )
+        card_copy = f"{headline} {takeaway}"
+        self.assertNotIn(scene["visual_brief"], card_copy)
+        self.assertNotIn(scene["narration"], card_copy)
+
+    def test_chart_points_get_bold_value_labels_with_units(self) -> None:
+        scene = SimpleNamespace(
+            scene_id=1,
+            chart_spec={
+                "title": "Market share",
+                "chart_type": "bar",
+                "unit": "percent",
+                "points": [
+                    {"label": "2023", "value": 90.8},
+                    {"label": "2024", "value": 83.0},
+                ],
+            },
+        )
+        with patch(
+            "matplotlib.axes.Axes.annotate", autospec=True
+        ) as annotate:
+            _render_chart(
+                scene,
+                "Technology company",
+                {"source_urls": []},
+                self.root / "chart.png",
+            )
+        self.assertEqual(
+            [call.args[1] for call in annotate.call_args_list],
+            ["90.8%", "83.0%"],
+        )
+        self.assertTrue(
+            all(call.kwargs["fontweight"] == "bold" for call in annotate.call_args_list)
+        )
+        self.assertEqual(_chart_value_label(15000, "USD"), "$15,000.0")
 
     def test_chart_and_callout_visuals_are_full_hd_pngs(self) -> None:
         chart_scene = SimpleNamespace(

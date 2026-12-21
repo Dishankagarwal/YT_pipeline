@@ -141,6 +141,26 @@ def _probe_duration(audio_path: Path) -> float:
     return duration
 
 
+def _zoompan_filter(beat_seconds: float = 10.0, fps: int = 30) -> str:
+    if beat_seconds <= 0 or fps <= 0:
+        raise ValueError("Visual beat duration and frame rate must be positive.")
+    beat_frames = round(beat_seconds * fps)
+    if beat_frames < 1:
+        raise ValueError("Visual beat duration must contain at least one frame.")
+    beat_index = f"mod(floor(on/{beat_frames}),2)"
+    within_beat = f"mod(on,{beat_frames})"
+    zoom = (
+        f"if(eq({beat_index},0),"
+        f"min(1+{within_beat}*0.00027,1.08),"
+        f"max(1.08-{within_beat}*0.00027,1.0))"
+    )
+    x = f"(iw-iw/zoom)*if(eq({beat_index},0),0.3,0.7)"
+    return (
+        f"zoompan=z='{zoom}':x='{x}':"
+        "y='(ih-ih/zoom)/2':d=1:s=1920x1080:fps=30"
+    )
+
+
 def render_scene_segment(
     *,
     audio: SceneAudio,
@@ -150,26 +170,28 @@ def render_scene_segment(
 ) -> Path:
     if audio.scene_id != visual.scene_id:
         raise ValueError("Scene audio and visual IDs do not match.")
+    if duration <= 0:
+        raise ValueError("Scene segment duration must be positive.")
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    zoompan = _zoompan_filter()
     if visual.is_video:
         visual_filter = (
             "[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
             "crop=1920:1080,fps=30,setsar=1,"
-            f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
+            f"{zoompan},trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
             "format=yuv420p[v]"
         )
         input_args = ["-stream_loop", "-1", "-i", str(visual.media_path)]
     else:
         visual_filter = (
-            "[0:v]zoompan=z='min(zoom+0.0004,1.08)':"
-            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            "d=1:s=1920x1080:fps=30,"
+            f"[0:v]{zoompan},"
             f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
             "format=yuv420p[v]"
         )
         input_args = ["-loop", "1", "-framerate", "30", "-i", str(visual.media_path)]
     audio_filter = (
-        f"[1:a]aresample=48000,apad,atrim=duration={duration:.3f},"
+        "[1:a]aresample=48000,apad,"
+        f"atrim=duration={duration:.3f},"
         "asetpts=PTS-STARTPTS[a]"
     )
     command = [

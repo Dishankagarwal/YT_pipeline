@@ -72,6 +72,10 @@ approval, or revenue.
 - Script scenes cite dossier claim references; chart specs and description
   sources are copied from the dossier. Generated scripts remain unapproved and
   persist `fact_check_required` when any dossier evidence is uncorroborated.
+- Script prompts require conversational, active-voice narration, a single
+  natural caveat for uncorroborated dossiers, 3-8 word on-screen headlines,
+  concise takeaways, and 2-4 word stock-search keywords. These prompts are
+  currently inline in `script_gen.py`.
 - A local Python-served dashboard presents Discover, Research, Script, and
   Video as sequential tabs, with a shield popover for connection readiness and
   recent activity retained below the active stage.
@@ -96,12 +100,14 @@ approval, or revenue.
   Commons landscape photos at least 1280px wide under CC0, Public Domain, CC BY,
   or CC BY-SA licenses. External assets record source, license, attribution,
   commercial flag, and a rights-review note in `asset_licenses`. Failed searches
-  fall back to a styled local evidence card; charts, cards, and three thumbnails
-  are generated locally.
+  fall back to a styled local evidence card that shows only the short headline
+  and takeaway, never visual prompts or narration. Charts have bold point-value
+  labels and larger fonts; three thumbnails are generated locally.
 - `build --video-id <id>` accepts only `SCRIPT_APPROVED`, assembles 1920×1080
   30-fps H.264/AAC output with FFmpeg, writes script-synced SRT captions (or
-  optional faster-whisper output), verifies all deliverables, then advances to
-  `RENDERED`.
+  optional faster-whisper output), alternates subtle zoom-in/zoom-out motion
+  every 10 seconds within long visual scenes, verifies all deliverables, then
+  advances to `RENDERED`.
 - Automated quality checks beyond output validation, uploads, and analytics are
   not implemented yet.
 
@@ -379,9 +385,54 @@ files.
   tab/popover behavior were verified in the browser. No video build was
   triggered; the existing video #3 is `SCRIPT_APPROVED` and has no `final.mp4`.
 
+### 2026-12-21 — First approved video rendered
+
+- Confirmed the project `.venv` uses Python 3.12.10 and has Kokoro and
+  soundfile installed. FFmpeg 9.1 was installed through WinGet; its `bin`
+  directory was added to the process `PATH` used for rendering and the
+  dashboard.
+- Built approved video #3 with local Kokoro voice generation. The verified MP4
+  is 1920×1080 H.264/AAC, 686 seconds long, with script-synced captions and
+  three 1280×720 thumbnails; TTS usage was 10,450 characters.
+- Wikimedia Commons did not return eligible images for several stock scenes,
+  so those scenes used the local evidence-card fallback.
+- Restarted the dashboard under the project `.venv`; its Video tab now previews
+  and downloads the rendered MP4 and captions. The media endpoint returned HTTP
+  206 for a byte-range playback request.
+- No Gemini or paid TTS API calls were made. FFprobe and dashboard API checks
+  verified the output and `RENDERED` state.
+
+### 2026-12-21 — Preserve active video during dashboard polling
+
+- Fixed video playback restarting when the four-second overview poll rebuilt an
+  unchanged detail panel and replaced its `<video>` element.
+- Dashboard detail rendering now skips DOM replacement when both the selected
+  workflow step and video detail are unchanged.
+- Validation: dashboard unit tests pass (10); JavaScript syntax and
+  `git diff --check` pass. Browser playback advanced over 6.5 seconds across
+  the refresh interval without resetting.
+
+### 2026-12-22 — Improve video pacing and visual clarity
+
+- Script generation now validates 3-8 word on-screen headlines and 2-4 word
+  stock-search keywords, while its inline prompts request concise, conversational
+  narration and a single natural caveat for uncorroborated evidence.
+- Script packages persist one global Gate 1 fact-check warning instead of
+  repeating uncertainty notes per scene and chart point.
+- Fallback evidence cards display only the short headline and takeaway; stock
+  searches use sanitized keywords. Charts label every value in bold and use
+  larger, mobile-readable typography.
+- FFmpeg zoompan now alternates zoom direction and crop focus every 10 seconds
+  inside each scene without splitting or re-encoding its audio into separate
+  chunks.
+- Validation: full `python -m pytest -q` passes 86 tests (the FFmpeg synthetic
+  encode smoke test ran with the installed FFmpeg on `PATH`); the Python 3.12
+  `unittest` suite passes 86 tests. `git diff --check` passes. No live API
+  requests or production video build were run.
+
 ## Next small steps
 
-1. Research and draft a queued topic once Gemini quota is available; review the
-   dossier and citations, then approve the script.
-2. Build one approved video and review narration, license records, captions, and
-   thumbnails before adding automated quality checks.
+1. Human-review video #3's narration, captions, thumbnails, and asset rights
+   before considering any scheduling or publication.
+2. Research and draft another queued topic when Gemini capacity is available;
+   review its dossier and citations before approval.

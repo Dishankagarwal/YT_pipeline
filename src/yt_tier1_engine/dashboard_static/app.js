@@ -43,7 +43,14 @@ const STEP_CONTENT = {
   },
 };
 
-const state = { videos: [], counts: {}, selectedId: null, activeStep: "discover", toastTimer: null };
+const state = {
+  videos: [],
+  counts: {},
+  selectedId: null,
+  activeStep: "discover",
+  detailSignature: null,
+  toastTimer: null,
+};
 const $ = (selector) => document.querySelector(selector);
 
 function node(tag, className, text) {
@@ -283,6 +290,7 @@ async function loadOverview() {
 }
 
 function renderDetailEmpty() {
+  state.detailSignature = null;
   const panel = $("#detail-panel");
   panel.replaceChildren();
   const empty = node("div", "detail-empty");
@@ -608,6 +616,9 @@ function renderAssetLicenses(content, licenses) {
 async function loadDetail(videoId) {
   try {
     const data = await request(`/api/videos/${videoId}`);
+    const signature = JSON.stringify([state.activeStep, data]);
+    if (signature === state.detailSignature) return;
+    state.detailSignature = signature;
     renderDetail(data);
   } catch (error) {
     showToast(error.message, true);
