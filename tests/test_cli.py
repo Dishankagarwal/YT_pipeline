@@ -22,13 +22,15 @@ class CliTests(unittest.TestCase):
     def test_environment_loader_reads_dotenv_without_overriding_shell_values(self) -> None:
         dotenv_path = Path(self.temp_dir.name) / ".env"
         dotenv_path.write_text(
-            "GEMINI_API_KEY=dotenv-value\nSEC_USER_AGENT=dotenv-contact\n",
+            "GEMINI_API_KEY=dotenv-value\nSEC_USER_AGENT=dotenv-contact\n"
+            "RENDER_ENGINE=remotion\n",
             encoding="utf-8",
         )
         with patch.dict("os.environ", {"GEMINI_API_KEY": "shell-value"}, clear=True):
             _load_environment(dotenv_path)
             self.assertEqual(os.environ["GEMINI_API_KEY"], "shell-value")
             self.assertEqual(os.environ["SEC_USER_AGENT"], "dotenv-contact")
+            self.assertEqual(os.environ["RENDER_ENGINE"], "remotion")
 
     def test_add_topic_creates_discovered_video_and_queue_lists_it(self) -> None:
         output = StringIO()

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from yt_tier1_engine.db import (
+    get_asset_licenses,
     get_dashboard_video,
     get_script_package,
     transition_video,
@@ -24,6 +25,9 @@ from yt_tier1_engine.visuals import (
     generate_thumbnails,
     render_scene_visuals,
 )
+
+FPS = 30
+REMOTION_TRANSITION_FRAMES = 12
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,32 @@ def _require_media_tools(tts_provider: str) -> None:
         raise RuntimeError(
             "FFmpeg is missing required encoders: " + ", ".join(missing_encoders)
         )
+
+
+def _render_engine() -> str:
+    engine = os.environ.get("RENDER_ENGINE", "ffmpeg").strip().lower()
+    if engine not in {"ffmpeg", "remotion"}:
+        raise ValueError("RENDER_ENGINE must be either 'ffmpeg' or 'remotion'.")
+    return engine
+
+
+def _require_remotion_tools() -> tuple[str, Path]:
+    node = shutil.which("node")
+    npx = shutil.which("npx") or shutil.which("npx.cmd")
+    if not node or not npx:
+        missing = [name for name, path in (("node", node), ("npx", npx)) if not path]
+        raise RuntimeError(
+            "Remotion rendering requires Node.js and npm/npx on PATH; missing: "
+            + ", ".join(missing)
+            + ". Install Node.js 20+ and restart the terminal."
+        )
+    project_dir = Path(__file__).resolve().parents[2] / "remotion"
+    if not (project_dir / "node_modules" / "remotion" / "package.json").is_file():
+        raise RuntimeError(
+            "Remotion dependencies are not installed. Run "
+            "`cd remotion; npm install` from the project root."
+        )
+    return npx, project_dir
 
 
 def _require_tts_credentials(provider: str) -> None:
@@ -172,6 +202,8 @@ def render_scene_segment(
         raise ValueError("Scene audio and visual IDs do not match.")
     if duration <= 0:
         raise ValueError("Scene segment duration must be positive.")
+    if visual.media_path is None:
+        raise ValueError("FFmpeg scene rendering requires a visual asset path.")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     zoompan = _zoompan_filter()
     if visual.is_video:
@@ -393,6 +425,278 @@ def write_whisper_captions(
     return output_path
 
 
+def _srt_time_to_seconds(value: str) -> float:
+    hours, minutes, seconds = value.replace(",", ".").split(":")
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _read_srt_captions(path: Path, fps: int) -> list[dict[str, Any]]:
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except OSError as error:
+        raise RuntimeError(f"Unable to read captions for Remotion: {path}") from error
+    captions: list[dict[str, Any]] = []
+    for block in re.split(r"\r?\n\s*\r?\n", content.strip()):
+        lines = block.splitlines()
+        timing_index = next(
+            (index for index, line in enumerate(lines) if "-->" in line),
+            None,
+        )
+        if timing_index is None:
+            continue
+        match = re.fullmatch(
+            r"\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*"
+            r"(\d{2}:\d{2}:\d{2}[,.]\d{3})(?:\s+.*)?",
+            lines[timing_index],
+        )
+        if match is None:
+            raise ValueError(f"Invalid SRT timing line: {lines[timing_index]}")
+        text = " ".join(line.strip() for line in lines[timing_index + 1 :] if line.strip())
+        if not text:
+            continue
+        start = _srt_time_to_seconds(match.group(1))
+        end = _srt_time_to_seconds(match.group(2))
+        if end <= start:
+            raise ValueError("SRT caption end time must be after its start time.")
+        captions.append(
+            {
+                "startFrame": max(0, round(start * fps)),
+                "endFrame": max(1, round(end * fps)),
+                "text": text,
+            }
+        )
+    return captions
+
+
+def build_remotion_manifest(
+    *,
+    script: Any,
+    audio_tracks: list[SceneAudio],
+    durations: dict[int, float],
+    visuals: dict[int, SceneVisual],
+    captions_path: Path,
+    public_dir: Path,
+    asset_licenses: list[Any] | None = None,
+    bg_music_path: Path | None = None,
+    fps: int = FPS,
+) -> dict[str, Any]:
+    if fps <= 0:
+        raise ValueError("Remotion frame rate must be positive.")
+    if not audio_tracks:
+        raise ValueError("Remotion manifest requires at least one audio track.")
+    public_dir.mkdir(parents=True, exist_ok=True)
+    licenses_by_scene = {
+        int(record.scene_id): record for record in (asset_licenses or [])
+    }
+    script_scenes = {
+        int(scene.scene_id): scene for scene in script.scenes
+    }
+    if set(script_scenes) != {track.scene_id for track in audio_tracks}:
+        raise ValueError("Script scenes and audio tracks must have matching IDs.")
+    if set(visuals) != set(script_scenes):
+        raise ValueError("Script scenes and rendered visuals must have matching IDs.")
+
+    def stage_asset(source: Path, target_name: str) -> str:
+        if not source.is_file():
+            raise FileNotFoundError(f"Remotion asset is missing: {source}")
+        destination = public_dir / target_name
+        if source.resolve() != destination.resolve():
+            shutil.copy2(source, destination)
+        return target_name
+
+    scenes: list[dict[str, Any]] = []
+    audio_start_frame = 0
+    layout_names = ("left", "right", "center")
+    for scene_index, track in enumerate(audio_tracks):
+        scene_id = track.scene_id
+        scene = script_scenes[scene_id]
+        duration = durations.get(scene_id)
+        if duration is None or duration <= 0:
+            raise ValueError(f"Scene {scene_id} has no positive audio duration.")
+        audio_frames = max(1, round(duration * fps))
+        visual_start_frame = max(
+            0,
+            audio_start_frame
+            - (REMOTION_TRANSITION_FRAMES if scene_index else 0),
+        )
+        visual_duration = audio_frames + (
+            REMOTION_TRANSITION_FRAMES if scene_index else 0
+        )
+        chart_spec = scene.chart_spec
+        if chart_spec:
+            scene_type = "chart"
+            asset_path = None
+            asset_type = None
+        elif scene_index == 0:
+            scene_type = "hook"
+            visual = visuals[scene_id]
+            use_visual_asset = (
+                scene.visual_type not in {"callout_card", "primary_doc"}
+                and visual.media_path is not None
+                and not visual.media_path.stem.endswith("_fallback")
+                and visual.media_path.is_file()
+            )
+            asset_path = (
+                stage_asset(
+                    visual.media_path,
+                    f"visual_{scene_id:03}{visual.media_path.suffix.lower()}",
+                )
+                if use_visual_asset
+                else None
+            )
+            asset_type = (
+                "video" if visual.is_video else "image"
+            ) if asset_path else None
+        elif scene.visual_type in {"callout_card", "primary_doc"}:
+            scene_type = "callout"
+            asset_path = None
+            asset_type = None
+        else:
+            scene_type = "broll"
+            visual = visuals[scene_id]
+            use_visual_asset = (
+                visual.media_path is not None
+                and not visual.media_path.stem.endswith("_fallback")
+                and visual.media_path.is_file()
+            )
+            asset_path = (
+                stage_asset(
+                    visual.media_path,
+                    f"visual_{scene_id:03}{visual.media_path.suffix.lower()}",
+                )
+                if use_visual_asset
+                else None
+            )
+            asset_type = (
+                "video" if visual.is_video else "image"
+            ) if asset_path else None
+
+        license_record = licenses_by_scene.get(scene_id)
+        attribution = None
+        source_url = None
+        if license_record:
+            attribution = str(license_record.attribution)
+            source_url = str(license_record.source_url)
+        elif scene.source_urls:
+            source_url = str(scene.source_urls[0])
+
+        on_screen_text = str(getattr(scene, "on_screen_text", "") or "").strip()
+        if not on_screen_text:
+            if chart_spec:
+                on_screen_text = str(chart_spec.get("title", ""))
+            elif scene_index == 0:
+                on_screen_text = ""
+            elif scene.visual_type == "primary_doc":
+                on_screen_text = "The source document"
+            elif scene.visual_type == "callout_card":
+                on_screen_text = "The key comparison"
+            else:
+                on_screen_text = "Visual context for this story"
+        key_takeaway = str(getattr(scene, "key_takeaway", "") or "").strip()
+
+        scenes.append(
+            {
+                "sceneId": scene_id,
+                "sceneType": scene_type,
+                "visualType": scene.visual_type,
+                "startFrame": visual_start_frame,
+                "durationInFrames": visual_duration,
+                "audioStartFrame": audio_start_frame,
+                "audioPath": stage_asset(
+                    track.audio_path,
+                    f"audio_{scene_id:03}{track.audio_path.suffix.lower()}",
+                ),
+                "assetPath": asset_path,
+                "assetType": asset_type,
+                "onScreenText": " ".join(on_screen_text.split()[:8]),
+                "keyTakeaway": " ".join(key_takeaway.split()[:20]),
+                "narration": track.narration,
+                "visualBrief": str(scene.visual_brief),
+                "chartSpec": chart_spec,
+                "sourceAttribution": attribution,
+                "sourceUrl": source_url,
+                "layout": layout_names[scene_index % len(layout_names)],
+                "zoomDirection": "in" if scene_index % 2 == 0 else "out",
+            }
+        )
+        audio_start_frame += audio_frames
+
+    music_asset = None
+    if bg_music_path is not None:
+        music_asset = stage_asset(bg_music_path, "background_music" + bg_music_path.suffix.lower())
+    return {
+        "width": 1920,
+        "height": 1080,
+        "fps": fps,
+        "durationInFrames": audio_start_frame,
+        "selectedTitle": str(script.selected_title),
+        "audioPath": scenes[0]["audioPath"],
+        "captions": _read_srt_captions(captions_path, fps),
+        "scenes": scenes,
+        "backgroundMusicPath": music_asset,
+    }
+
+
+def write_remotion_manifest(
+    manifest: dict[str, Any],
+    manifest_path: Path,
+) -> Path:
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return manifest_path
+
+
+def render_with_remotion(
+    *,
+    manifest_path: Path,
+    public_dir: Path,
+    output_path: Path,
+) -> Path:
+    npx, project_dir = _require_remotion_tools()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        npx,
+        "remotion",
+        "render",
+        "src/index.ts",
+        "DocumentaryVideo",
+        str(output_path.resolve()),
+        "--props",
+        str(manifest_path.resolve()),
+        "--public-dir",
+        str(public_dir.resolve()),
+        "--codec",
+        "h264",
+        "--crf",
+        "20",
+        "--pixel-format",
+        "yuv420p",
+        "--overwrite",
+    ]
+    try:
+        subprocess.run(
+            command,
+            cwd=project_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError as error:
+        raise RuntimeError(
+            "Unable to start Remotion. Ensure Node.js/npm are installed and "
+            "run `cd remotion; npm install`."
+        ) from error
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip()[-4000:]
+        raise RuntimeError(f"Remotion render failed: {detail}") from error
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError("Remotion did not create a non-empty final MP4.")
+    return output_path
+
+
 def _verify_final_video(path: Path) -> None:
     if not path.is_file() or path.stat().st_size < 1024:
         raise RuntimeError("Final MP4 is missing or unexpectedly small.")
@@ -471,6 +775,7 @@ def build_approved_video(
             "faster-whisper is not installed. Install with "
             "`python -m pip install -e .[whisper]`."
         )
+    engine = _render_engine()
 
     raw_script = get_script_package(database_path, video_id)
     if raw_script is None:
@@ -479,6 +784,8 @@ def build_approved_video(
     provider = os.environ.get("TTS_PROVIDER", "mock").strip().lower()
     _require_tts_credentials(provider)
     _require_media_tools(provider)
+    if engine == "remotion":
+        _require_remotion_tools()
 
     run_directory = Path(output_dir) / str(video_id)
     run_directory.mkdir(parents=True, exist_ok=True)
@@ -498,6 +805,7 @@ def build_approved_video(
         script=script,
         dossier=dossier,
         output_dir=run_directory / "visuals",
+        render_charts=engine == "ffmpeg",
     )
     thumbnails = generate_thumbnails(script=script, output_dir=run_directory)
     audio_tracks = generate_scene_audio(
@@ -510,30 +818,62 @@ def build_approved_video(
     if set(visuals) != {audio.scene_id for audio in audio_tracks}:
         raise ValueError("Each scene must have exactly one visual and one audio track.")
 
-    segments_directory = run_directory / "segments"
-    segments: list[Path] = []
     durations: dict[int, float] = {}
     for audio in audio_tracks:
-        visual = visuals[audio.scene_id]
-        duration = _probe_duration(audio.audio_path)
-        durations[audio.scene_id] = duration
-        segment_path = segments_directory / f"scene_{audio.scene_id}.mp4"
-        segments.append(
-            render_scene_segment(
-                audio=audio,
-                visual=visual,
-                duration=duration,
-                output_path=segment_path,
-            )
-        )
+        durations[audio.scene_id] = _probe_duration(audio.audio_path)
 
     final_video = run_directory / "final.mp4"
-    _concat_segments(segments, run_directory, final_video)
     captions_path = run_directory / "captions.srt"
-    if use_whisper:
-        write_whisper_captions(audio_tracks, captions_path)
+    if engine == "remotion":
+        if use_whisper:
+            write_whisper_captions(audio_tracks, captions_path)
+        else:
+            write_script_captions(audio_tracks, durations, captions_path)
+        configured_music_path = os.environ.get("BG_MUSIC_PATH")
+        music_path = Path(configured_music_path) if configured_music_path else None
+        if music_path is not None and not music_path.is_file():
+            raise FileNotFoundError(
+                f"BG_MUSIC_PATH does not point to a readable music file: {music_path}"
+            )
+        public_dir = run_directory / "remotion_assets"
+        manifest = build_remotion_manifest(
+            script=script,
+            audio_tracks=audio_tracks,
+            durations=durations,
+            visuals=visuals,
+            captions_path=captions_path,
+            public_dir=public_dir,
+            asset_licenses=get_asset_licenses(database_path, video_id),
+            bg_music_path=music_path,
+        )
+        manifest_path = write_remotion_manifest(
+            manifest,
+            run_directory / "render_manifest.json",
+        )
+        render_with_remotion(
+            manifest_path=manifest_path,
+            public_dir=public_dir,
+            output_path=final_video,
+        )
     else:
-        write_script_captions(audio_tracks, durations, captions_path)
+        segments_directory = run_directory / "segments"
+        segments: list[Path] = []
+        for audio in audio_tracks:
+            segment_path = segments_directory / f"scene_{audio.scene_id}.mp4"
+            segments.append(
+                render_scene_segment(
+                    audio=audio,
+                    visual=visuals[audio.scene_id],
+                    duration=durations[audio.scene_id],
+                    output_path=segment_path,
+                )
+            )
+        _concat_segments(segments, run_directory, final_video)
+        if use_whisper:
+            write_whisper_captions(audio_tracks, captions_path)
+        else:
+            write_script_captions(audio_tracks, durations, captions_path)
+
     _verify_outputs(final_video, captions_path, thumbnails)
     transition_video(database_path, video_id, "RENDERED")
     return RenderResult(

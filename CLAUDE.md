@@ -111,6 +111,14 @@ approval, or revenue.
   optional faster-whisper output), alternates subtle zoom-in/zoom-out motion
   every 10 seconds within long visual scenes, verifies all deliverables, then
   advances to `RENDERED`.
+- `RENDER_ENGINE=ffmpeg|remotion` selects video assembly; the default remains
+  FFmpeg. Remotion runs from the self-contained `remotion/` React/TypeScript
+  project, with per-video manifests and staged local assets under the run
+  directory. Remotion scenes use animated charts from dossier data, timed
+  captions, transitions, alternating layouts/motion, and optional `BG_MUSIC_PATH`.
+  Text-heavy fallback cards are not layered beneath Remotion graphics, and old
+  scripts never use visual prompts or narration as display-copy fallbacks.
+  Remotion chart values reveal in sequence and cycle a subtle point highlight.
 - Automated quality checks beyond output validation, uploads, and analytics are
   not implemented yet.
 
@@ -441,6 +449,45 @@ files.
   prevents retries of non-failed or already-retried attempts.
 - Validation: `python -m pytest -q` passes 87 tests with the FFmpeg smoke test
   enabled; dashboard assets pass `node --check`; `git diff --check` passes.
+
+### 2026-12-25 — Optional Remotion render engine
+
+- Added `RENDER_ENGINE=ffmpeg|remotion` with FFmpeg as the default and documented
+  optional `BG_MUSIC_PATH`; shell environment values continue to take precedence
+  over `.env`.
+- Added a Remotion/React/TypeScript documentary composition, local asset staging,
+  SRT-frame parsing, timed scene manifest generation, animated chart rendering,
+  caption overlays, crossfades, varied motion/layouts, and ducked optional music.
+- Python continues to generate TTS and fetch/generate visual assets. Remotion
+  mode skips static Matplotlib chart images and animates the script's chart data.
+- Added manifest, engine selection, and mocked CLI dispatch tests. Installed
+  Remotion dependencies inside `remotion/` and added `remotion/node_modules/`
+  to the local ignore rules.
+- Validation: `python -m pytest -q` passes 91 tests; TypeScript check,
+  composition discovery, and `git diff --check` pass. A synthetic 10-second
+  1920×1080/30fps MP4 rendered successfully on Windows using the downloaded
+  Headless Shell. npm reported zero dependency vulnerabilities.
+- Follow-up demo: rendered the first 10 seconds of existing video #3 to
+  `data/runs/3/remotion_preview.mp4` from cached scene audio, captions, and its
+  existing fallback visual. FFprobe verified H.264/AAC at 1920×1080/30fps and
+  10.005 seconds; the original `final.mp4` and `RENDERED` database state were
+  preserved. No new TTS or Gemini calls were made.
+- Created a separate 36-second multi-scene Remotion demo at
+  `data/runs/3/remotion_demo.mp4`, using cached audio from hook, callout,
+  architecture, chart, and transfer scenes. Captions use short matching script
+  excerpts; chart/architecture overlays explicitly retain the single-source
+  verification caveat. FFprobe confirms H.264/AAC, 1920×1080, 30fps. The earlier
+  chart preview, production render, and database state remain unchanged.
+- Fixed the preview's duplicate/overlapping text by suppressing baked-in fallback
+  cards in Remotion and removing visual-brief/narration fallbacks for on-screen
+  copy. Hook cards now use a clean animated grid; charts reveal bars and rotate
+  focus across data points. Re-rendered `remotion_preview.mp4` as a 10-second
+  scene-6 chart demo with matching cached narration/captions. The original
+  `final.mp4` remains unchanged and video #3 remains `RENDERED`.
+- Validation: `python -m pytest -q` passes 92 tests (one FFmpeg smoke test is
+  skipped because FFmpeg is not on PATH); Remotion composition discovery,
+  Windows H.264/AAC preview render, 1920×1080/30fps/10.005-second probe, and
+  `git diff --check` pass. No paid API calls were made.
 
 ## Next small steps
 

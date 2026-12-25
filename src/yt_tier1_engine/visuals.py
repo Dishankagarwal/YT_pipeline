@@ -47,7 +47,7 @@ _MAX_COMMONS_IMAGE_BYTES = 40 * 1024 * 1024
 @dataclass(frozen=True)
 class SceneVisual:
     scene_id: int
-    media_path: Path
+    media_path: Path | None
     is_video: bool
 
 
@@ -812,6 +812,7 @@ def render_scene_visuals(
     output_dir: str | Path,
     pexels_api_key: str | None = None,
     pixabay_api_key: str | None = None,
+    render_charts: bool = True,
 ) -> dict[int, SceneVisual]:
     visual_directory = Path(output_dir)
     visual_directory.mkdir(parents=True, exist_ok=True)
@@ -847,6 +848,9 @@ def render_scene_visuals(
 
         path = visual_directory / f"scene_{scene_id}.png"
         if visual_type == "custom_chart":
+            if not render_charts:
+                generated[scene_id] = SceneVisual(scene_id, None, False)
+                continue
             _render_chart(scene, selected_title, dossier, path)
         elif visual_type in {"callout_card", "primary_doc"}:
             _render_evidence_card(scene, selected_title, dossier, path)

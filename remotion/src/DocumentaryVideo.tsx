@@ -1,0 +1,499 @@
+import React from "react";
+import {
+  AbsoluteFill,
+  Audio,
+  Img,
+  Sequence,
+  Video,
+  interpolate,
+  spring,
+  staticFile,
+  useCurrentFrame,
+  useVideoConfig,
+} from "remotion";
+
+type ChartPoint = {label: string; value: number};
+type ChartSpec = {
+  title?: string;
+  chart_type: "bar" | "line" | "scatter";
+  unit?: string;
+  points: ChartPoint[];
+};
+type TimedScene = {
+  sceneId: number;
+  sceneType: "hook" | "broll" | "chart" | "callout";
+  visualType: string;
+  startFrame: number;
+  durationInFrames: number;
+  audioStartFrame: number;
+  audioDurationInFrames: number;
+  audioPath: string;
+  assetPath: string | null;
+  assetType: "image" | "video" | null;
+  onScreenText: string;
+  keyTakeaway: string;
+  narration: string;
+  visualBrief: string;
+  chartSpec: ChartSpec | null;
+  sourceAttribution: string | null;
+  sourceUrl: string | null;
+  layout: "left" | "right" | "center";
+  zoomDirection: "in" | "out";
+};
+type Caption = {startFrame: number; endFrame: number; text: string};
+export type RenderManifest = {
+  width: number;
+  height: number;
+  fps: number;
+  durationInFrames: number;
+  selectedTitle: string;
+  audioPath: string;
+  captions: Caption[];
+  scenes: TimedScene[];
+  backgroundMusicPath: string | null;
+};
+
+const COLORS = {
+  background: "#080d13",
+  panel: "#111b27",
+  text: "#f3f6fa",
+  muted: "#a9b8c8",
+  accent: "#9ce3b0",
+  line: "#547061",
+};
+
+const assetUrl = (path: string) => staticFile(path.replaceAll("\\", "/"));
+
+const SceneLayer: React.FC<{
+  scene: TimedScene;
+  sceneIndex: number;
+  selectedTitle: string;
+}> = ({scene, sceneIndex, selectedTitle}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const fadeFrames = Math.min(12, Math.floor(scene.durationInFrames / 3));
+  const opacity = interpolate(
+    frame,
+    [0, fadeFrames, scene.durationInFrames - fadeFrames, scene.durationInFrames],
+    [0, 1, 1, 0],
+    {extrapolateLeft: "clamp", extrapolateRight: "clamp"},
+  );
+  const beatFrames = fps * 10;
+  const beatIndex = Math.floor(frame / beatFrames);
+  const beatProgress = (frame % beatFrames) / beatFrames;
+  const zoomIn = (scene.zoomDirection === "in") !== (beatIndex % 2 === 1);
+  const zoom = zoomIn
+    ? 1 + beatProgress * 0.08
+    : 1.08 - beatProgress * 0.08;
+  const drift = (beatProgress - 0.5) * 48 * (zoomIn ? 1 : -1);
+
+  return (
+    <AbsoluteFill style={{opacity, overflow: "hidden", backgroundColor: COLORS.background}}>
+      {scene.assetPath && scene.assetType === "image" ? (
+        <Img
+          src={assetUrl(scene.assetPath)}
+          style={{
+            position: "absolute",
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            transform: `scale(${zoom}) translateX(${drift}px)`,
+            filter: "brightness(0.52) saturate(0.78)",
+          }}
+        />
+      ) : null}
+      {scene.assetPath && scene.assetType === "video" ? (
+        <Video
+          src={assetUrl(scene.assetPath)}
+          muted
+          loop
+          style={{
+            position: "absolute",
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            transform: `scale(${zoom}) translateX(${drift}px)`,
+            filter: "brightness(0.52) saturate(0.78)",
+          }}
+        />
+      ) : null}
+      <AbsoluteFill style={{background: "radial-gradient(ellipse at center, transparent 38%, #020509c9 100%)"}} />
+      {scene.sceneType === "hook" ? (
+        <HookCard scene={scene} selectedTitle={selectedTitle} frame={frame} fps={fps} />
+      ) : null}
+      {scene.sceneType === "chart" && scene.chartSpec ? (
+        <ChartCard scene={scene} chart={scene.chartSpec} frame={frame} fps={fps} />
+      ) : null}
+      {scene.sceneType === "callout" ? (
+        <CalloutCard scene={scene} frame={frame} fps={fps} />
+      ) : null}
+      {scene.sceneType === "broll" ? (
+        <BrollLabel scene={scene} layout={scene.layout} />
+      ) : null}
+      {scene.sourceAttribution && scene.sceneType !== "hook" ? (
+        <div style={attributionStyle}>{scene.sourceAttribution}</div>
+      ) : null}
+    </AbsoluteFill>
+  );
+};
+
+const HookCard: React.FC<{
+  scene: TimedScene;
+  selectedTitle: string;
+  frame: number;
+  fps: number;
+}> = ({scene, selectedTitle, frame, fps}) => {
+  const enter = spring({frame, fps, config: {damping: 22, stiffness: 90}});
+  const x = interpolate(enter, [0, 1], [-80, 0]);
+  const glowX = interpolate(frame, [0, 300], [-120, 120], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "extend",
+  });
+  const activeStage = Math.floor(frame / (fps * 2.6)) % 3;
+  const stages = ["CONTEXT", "DECISION", "IMPACT"];
+  return (
+    <AbsoluteFill style={{justifyContent: "center", padding: "120px 150px"}}>
+      <AbsoluteFill style={{
+        opacity: 0.32,
+        backgroundImage:
+          "linear-gradient(#c0d0e00b 1px, transparent 1px), linear-gradient(90deg, #c0d0e00b 1px, transparent 1px)",
+        backgroundSize: "68px 68px",
+        transform: `translateX(${glowX}px)`,
+      }} />
+      <AbsoluteFill style={{
+        background: "radial-gradient(ellipse at 70% 42%, #62bf8655 0%, transparent 42%)",
+      }} />
+      <div style={{position: "relative", maxWidth: 1450, transform: `translateX(${x}px)`, opacity: enter}}>
+        <div style={eyebrowStyle}>A TECHNOLOGY CASE STUDY</div>
+        <div style={{...titleStyle, fontSize: 66, marginTop: 26, overflowWrap: "anywhere"}}>
+          {selectedTitle}
+        </div>
+        {scene.onScreenText ? (
+          <div style={{...headlineStyle, marginTop: 34}}>{scene.onScreenText}</div>
+        ) : null}
+        {scene.keyTakeaway ? (
+          <div style={{...takeawayStyle, marginTop: 16}}>{scene.keyTakeaway}</div>
+        ) : null}
+        <div style={{display: "flex", gap: 18, marginTop: 48}}>
+          {stages.map((stage, index) => {
+            const active = index === activeStage;
+            return (
+              <div key={stage} style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 12,
+                padding: "13px 18px",
+                border: `1px solid ${active ? "#9ce3b080" : "#ffffff20"}`,
+                borderRadius: 24,
+                background: active ? "#9ce3b018" : "#080d1370",
+                color: active ? COLORS.text : COLORS.muted,
+                fontSize: 16,
+                fontWeight: 800,
+                letterSpacing: "0.12em",
+                opacity: active ? 1 : 0.62,
+                transform: `translateY(${active ? -3 : 0}px)`,
+              }}>
+                <span style={{
+                  width: 9,
+                  height: 9,
+                  borderRadius: "50%",
+                  backgroundColor: active ? COLORS.accent : "#728091",
+                  boxShadow: active ? "0 0 16px #9ce3b0aa" : "none",
+                }} />
+                {stage}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const BrollLabel: React.FC<{scene: TimedScene; layout: TimedScene["layout"]}> = ({
+  scene,
+  layout,
+}) => (
+  <AbsoluteFill style={{
+    justifyContent: "flex-end",
+    alignItems: layout === "left" ? "flex-start" : layout === "right" ? "flex-end" : "center",
+    padding: "0 150px 150px",
+  }}>
+    <div style={{maxWidth: 1050, textAlign: layout === "center" ? "center" : "left"}}>
+      <div style={eyebrowStyle}>FIELD NOTE · {String(scene.sceneId).padStart(2, "0")}</div>
+      {scene.onScreenText ? (
+        <div style={{...headlineStyle, fontSize: 64, marginTop: 14}}>{scene.onScreenText}</div>
+      ) : null}
+      {scene.keyTakeaway ? (
+        <div style={{...takeawayStyle, marginTop: 14}}>{scene.keyTakeaway}</div>
+      ) : null}
+    </div>
+  </AbsoluteFill>
+);
+
+const CalloutCard: React.FC<{scene: TimedScene; frame: number; fps: number}> = ({
+  scene,
+  frame,
+  fps,
+}) => {
+  const scale = spring({frame, fps, config: {damping: 18, stiffness: 100}});
+  return (
+    <AbsoluteFill style={{justifyContent: "center", alignItems: "center", padding: 140}}>
+      <div style={{
+        width: 1420,
+        padding: "75px 90px",
+        border: "1px solid #c3dfca42",
+        borderRadius: 28,
+        background: "linear-gradient(135deg, #12201ddd, #101722e8)",
+        boxShadow: "0 30px 100px #0008",
+        transform: `scale(${interpolate(scale, [0, 1], [0.94, 1])})`,
+        textAlign: scene.layout === "center" ? "center" : "left",
+      }}>
+        <div style={eyebrowStyle}>THE TAKEAWAY</div>
+        {scene.onScreenText ? (
+          <div style={{...headlineStyle, fontSize: 70, marginTop: 25}}>{scene.onScreenText}</div>
+        ) : null}
+        {scene.keyTakeaway ? (
+          <div style={{...takeawayStyle, fontSize: 34, marginTop: 24}}>{scene.keyTakeaway}</div>
+        ) : null}
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const ChartCard: React.FC<{
+  scene: TimedScene;
+  chart: ChartSpec;
+  frame: number;
+  fps: number;
+}> = ({scene, chart, frame, fps}) => {
+  const points = chart.points.filter((point) => Number.isFinite(point.value));
+  if (points.length === 0) return <CalloutCard scene={scene} frame={frame} fps={fps} />;
+  const max = Math.max(...points.map((point) => point.value), 0);
+  const min = Math.min(...points.map((point) => point.value), 0);
+  const span = Math.max(max - min, 1);
+  const x0 = 180;
+  const xGap = 1420 / Math.max(points.length - 1, 1);
+  const baseline = 710;
+  const chartHeight = 390;
+  const coords = points.map((point, index) => ({
+    x: x0 + index * xGap,
+    y: baseline - ((point.value - min) / span) * chartHeight,
+    value: point.value,
+  }));
+  const path = coords.map((point, index) =>
+    `${index === 0 ? "M" : "L"} ${point.x} ${point.y}`,
+  ).join(" ");
+  const lineLength = coords.reduce((total, point, index) => {
+    if (index === 0) return total;
+    const previous = coords[index - 1];
+    return total + Math.hypot(point.x - previous.x, point.y - previous.y);
+  }, 0);
+  const revealFrames = Math.round(fps * 2.8);
+  const activePoint = Math.floor(frame / (fps * 2.5)) % points.length;
+  const drawProgress = interpolate(frame, [0, revealFrames], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  return (
+    <AbsoluteFill style={{justifyContent: "center", padding: "80px 150px 110px"}}>
+      <div style={eyebrowStyle}>DATA, IN CONTEXT</div>
+      <div style={{...headlineStyle, margin: "15px 0 0", fontSize: 56}}>
+        {scene.onScreenText || chart.title || "Reported performance"}
+      </div>
+      {scene.keyTakeaway && scene.keyTakeaway !== scene.onScreenText ? (
+        <div style={{...takeawayStyle, marginTop: 10}}>{scene.keyTakeaway}</div>
+      ) : null}
+      <svg viewBox="0 0 1760 820" style={{width: "100%", height: 690, marginTop: 5}}>
+        <line x1="120" y1={baseline} x2="1650" y2={baseline} stroke="#ffffff35" strokeWidth="2" />
+        {chart.chart_type === "bar" ? coords.map((point, index) => {
+          const growth = spring({
+            frame: frame - index * 14,
+            fps,
+            config: {damping: 20, stiffness: 75},
+            durationInFrames: Math.round(fps * 2.8),
+          });
+          const barHeight = (baseline - point.y) * growth;
+          const active = index === activePoint;
+          return (
+            <g key={index} opacity={active ? 1 : 0.78}>
+              <rect
+                x={point.x - 42}
+                y={baseline - barHeight}
+                width="84"
+                height={Math.max(1, barHeight)}
+                rx="12"
+                fill={active ? "#c8f5d4" : index % 2 ? "#79c99a" : "#b2edc3"}
+                style={{filter: active ? "drop-shadow(0 0 16px #9ce3b077)" : "none"}}
+              />
+              <text
+                x={point.x}
+                y={baseline - barHeight - 22}
+                textAnchor="middle"
+                style={{...valueStyle, fill: active ? "#d5ffe0" : valueStyle.fill}}
+              >
+                {formatValue(point.value, chart.unit)}
+              </text>
+              <text x={point.x} y={baseline + 45} textAnchor="middle" style={axisStyle}>
+                {points[index].label}
+              </text>
+            </g>
+          );
+        }) : (
+          <>
+            <path
+              d={path}
+              fill="none"
+              stroke="#9ce3b0"
+              strokeWidth="8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray={lineLength}
+              strokeDashoffset={lineLength * (1 - drawProgress)}
+            />
+            {coords.map((point, index) => {
+              const pop = spring({frame: frame - index * 4, fps, config: {damping: 16}});
+              const active = index === activePoint;
+              return (
+                <g key={index} opacity={pop}>
+                  <circle
+                    cx={point.x}
+                    cy={point.y}
+                    r={active ? 16 : 11}
+                    fill={active ? "#d5ffe0" : "#9ce3b0"}
+                    style={{filter: active ? "drop-shadow(0 0 16px #9ce3b077)" : "none"}}
+                  />
+                  <text
+                    x={point.x}
+                    y={point.y - 28}
+                    textAnchor="middle"
+                    style={{...valueStyle, fill: active ? "#d5ffe0" : valueStyle.fill}}
+                  >
+                    {formatValue(point.value, chart.unit)}
+                  </text>
+                  <text x={point.x} y={baseline + 45} textAnchor="middle" style={axisStyle}>
+                    {points[index].label}
+                  </text>
+                </g>
+              );
+            })}
+          </>
+        )}
+      </svg>
+    </AbsoluteFill>
+  );
+};
+
+const formatValue = (value: number, unit?: string) =>
+  `${value.toLocaleString(undefined, {maximumFractionDigits: 1})}${unit === "%" || unit?.toLowerCase() === "percent" ? "%" : ""}`;
+
+const CaptionBar: React.FC<{captions: Caption[]}> = ({captions}) => {
+  const frame = useCurrentFrame();
+  const caption = captions.find((item) => frame >= item.startFrame && frame < item.endFrame);
+  if (!caption) return null;
+  return (
+    <AbsoluteFill style={{justifyContent: "flex-end", alignItems: "center", padding: "0 180px 42px", pointerEvents: "none"}}>
+      <div style={{
+        maxWidth: 1500,
+        padding: "14px 28px",
+        borderRadius: 10,
+        background: "#080b10d9",
+        color: "#fff",
+        fontFamily: "Arial, sans-serif",
+        fontSize: 29,
+        fontWeight: 600,
+        lineHeight: 1.25,
+        textAlign: "center",
+        textShadow: "0 2px 6px #000",
+      }}>{caption.text}</div>
+    </AbsoluteFill>
+  );
+};
+
+export const DocumentaryVideo: React.FC<RenderManifest> = (props) => {
+  const frame = useCurrentFrame();
+  const activeNarration = props.scenes.some(
+    (scene) => frame >= scene.audioStartFrame && frame < scene.audioStartFrame + scene.audioDurationInFrames,
+  );
+  return (
+    <AbsoluteFill style={{backgroundColor: COLORS.background, color: COLORS.text, fontFamily: "Arial, Inter, sans-serif"}}>
+      {props.scenes.map((scene, index) => (
+        <Sequence
+          key={`visual-${scene.sceneId}`}
+          from={scene.startFrame}
+          durationInFrames={scene.durationInFrames}
+          layout="none"
+        >
+          <SceneLayer scene={scene} sceneIndex={index} selectedTitle={props.selectedTitle} />
+        </Sequence>
+      ))}
+      {props.scenes.map((scene) => (
+        <Sequence
+          key={`audio-${scene.sceneId}`}
+          from={scene.audioStartFrame}
+          durationInFrames={scene.audioDurationInFrames}
+          layout="none"
+        >
+          <Audio src={assetUrl(scene.audioPath)} />
+        </Sequence>
+      ))}
+      {props.backgroundMusicPath ? (
+        <Audio
+          src={assetUrl(props.backgroundMusicPath)}
+          loop
+          volume={activeNarration ? 0.065 : 0.14}
+        />
+      ) : null}
+      <CaptionBar captions={props.captions} />
+    </AbsoluteFill>
+  );
+};
+
+const eyebrowStyle: React.CSSProperties = {
+  color: COLORS.accent,
+  fontSize: 20,
+  fontWeight: 800,
+  letterSpacing: "0.18em",
+};
+const titleStyle: React.CSSProperties = {
+  color: COLORS.text,
+  fontSize: 82,
+  fontWeight: 800,
+  lineHeight: 1.08,
+  letterSpacing: "-0.045em",
+};
+const headlineStyle: React.CSSProperties = {
+  color: COLORS.text,
+  fontSize: 72,
+  fontWeight: 750,
+  lineHeight: 1.08,
+  letterSpacing: "-0.035em",
+};
+const takeawayStyle: React.CSSProperties = {
+  color: COLORS.muted,
+  fontSize: 31,
+  lineHeight: 1.4,
+};
+const attributionStyle: React.CSSProperties = {
+  position: "absolute",
+  right: 68,
+  bottom: 42,
+  maxWidth: 700,
+  padding: "10px 16px",
+  border: "1px solid #ffffff20",
+  borderRadius: 24,
+  background: "#091018c9",
+  color: "#d2ddd8",
+  fontSize: 16,
+  textAlign: "right",
+};
+const valueStyle: React.CSSProperties = {
+  fill: "#f5f8fc",
+  fontSize: 27,
+  fontWeight: 800,
+};
+const axisStyle: React.CSSProperties = {
+  fill: "#c5d0dc",
+  fontSize: 22,
+  fontWeight: 600,
+};

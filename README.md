@@ -144,6 +144,8 @@ asset, it generates a styled evidence card and continues. Review recorded
 attribution and license terms before publishing. Configure `.env` as needed:
 
 ```text
+RENDER_ENGINE=ffmpeg
+BG_MUSIC_PATH=
 TTS_PROVIDER=kokoro
 KOKORO_LANG=a
 KOKORO_VOICE=af_heart
@@ -182,6 +184,28 @@ Kokoro voice generation itself has no per-request API charge, but other workflow
 services such as Gemini may still incur costs; a free voice does not make the
 entire production pipeline cost-free. For paid providers, set their API key and
 voice ID, then explicitly select that provider.
+
+`RENDER_ENGINE` accepts `ffmpeg` (default) or `remotion`; shell variables take
+precedence over the root `.env` file. The Remotion option keeps Python in charge
+of research, script preparation, audio, and visual assets, then renders those
+assets with the local Remotion/React composition:
+
+```powershell
+cd remotion
+npm install
+cd ..
+$env:RENDER_ENGINE = "remotion"
+python -m yt_tier1_engine build --video-id 1
+```
+
+The Remotion project renders a 1920×1080, 30-fps MP4 with animated dossier
+charts, scene transitions, Ken Burns motion, and SRT-synced captions. Set
+`BG_MUSIC_PATH` to an owned or properly licensed local music file to add a quiet
+music bed that is reduced while narration plays. Node.js 20+ and a working
+Chromium installation are needed for Remotion; on first use, if Remotion reports
+that its browser is missing, run
+`cd remotion; npx remotion browser ensure` and retry. The default FFmpeg path is
+unchanged.
 
 Approve a packaged script in the dashboard, then run:
 
