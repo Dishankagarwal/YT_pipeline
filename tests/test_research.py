@@ -72,6 +72,9 @@ class ResearchModelTests(unittest.TestCase):
         serialized = json.dumps(schema)
         self.assertNotIn("additionalProperties", serialized)
         self.assertNotIn("additional_properties", serialized)
+        self.assertNotIn('"minItems"', serialized)
+        self.assertNotIn('"maxItems"', serialized)
+        self.assertNotIn('"minimum"', serialized)
 
     def test_local_pydantic_validation_still_rejects_extra_fields(self) -> None:
         payload = json.loads(dossier_response())
@@ -169,12 +172,16 @@ class ResearchWorkflowTests(unittest.TestCase):
             text=dossier_response()
         )
 
+        progress_updates = []
         dossier_path = research_video(
             database_path=self.database_path,
             video_id=self.video_id,
             config_path=self.config_path,
             api_key="gemini-key",
             output_dir=self.root / "runs",
+            progress_callback=lambda progress, message: progress_updates.append(
+                (progress, message)
+            ),
         )
 
         dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
@@ -182,6 +189,8 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.assertTrue(dossier_path.exists())
         self.assertEqual(list_videos(self.database_path)[0].status, "RESEARCHED")
         self.assertEqual(client.models.generate_content.call_count, 1)
+        self.assertIn("Asking Gemini to research and cite sources", [item[1] for item in progress_updates])
+        self.assertEqual(progress_updates[-1][1], "Saving the verified research dossier")
         config = client.models.generate_content.call_args.kwargs["config"]
         self.assertIsNotNone(config.tools[0].google_search)
         self.assertIsNone(config.response_schema)

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -516,13 +516,17 @@ def ingest_topics(
     youtube_api_key: str | None,
     sec_user_agent: str | None = None,
     limit: int = 10,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> IngestResult:
+    report = progress_callback or (lambda _progress, _message: None)
+    report(3, "Loading topic sources and ingestion settings")
     if limit < 1:
         raise ValueError("Ingestion limit must be at least 1.")
     if not gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is required to score discovered candidates.")
 
     config = load_config(config_path)
+    report(12, "Collecting candidate topics from configured sources")
     candidates, warnings = collect_candidates(
         config,
         youtube_api_key=youtube_api_key,
@@ -531,6 +535,7 @@ def ingest_topics(
     known_urls = existing_topic_urls(database_path)
     unseen = [candidate for candidate in candidates if candidate.url not in known_urls]
     if not unseen:
+        report(96, "No new candidate topics were found")
         return IngestResult(queued_count=0, warnings=tuple(warnings))
 
     scoring_limit = int(config["ingestion"].get("scoring_candidate_limit", 60))
@@ -554,6 +559,7 @@ def ingest_topics(
             break
         round_index += 1
 
+    report(35, f"Asking Gemini to score {len(candidates_to_score)} candidate topics")
     scored = score_candidates(
         candidates_to_score,
         api_key=gemini_api_key,
@@ -604,6 +610,7 @@ def ingest_topics(
         )
         for item in selected
     ]
+    report(88, f"Saving {len(topics)} selected topics")
     video_ids = save_discovered_topics(database_path, topics)
     if len(selected) < limit:
         warnings.append(

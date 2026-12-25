@@ -10,6 +10,7 @@ from google import genai
 from google.genai import types
 
 MAX_RATE_LIMIT_RETRIES = 3
+MAX_UNAVAILABLE_RETRIES = 1
 
 
 def configured_model_chain(value: Any, *, task: str) -> tuple[str, ...]:
@@ -55,29 +56,36 @@ def generate_content_with_fallback(
                 )
                 return response, model
             except genai.errors.APIError as error:
-                if error.code != 429 and error.status != "RESOURCE_EXHAUSTED":
+                quota_error = error.code == 429 or error.status == "RESOURCE_EXHAUSTED"
+                unavailable_error = error.code == 503 or error.status == "UNAVAILABLE"
+                if not quota_error and not unavailable_error:
                     raise
-                if retry_index < MAX_RATE_LIMIT_RETRIES:
+                retry_limit = (
+                    MAX_RATE_LIMIT_RETRIES if quota_error else MAX_UNAVAILABLE_RETRIES
+                )
+                if retry_index < retry_limit:
                     delay = 2**retry_index
                     logger.warning(
-                        "Gemini model %s hit a rate limit; retrying %s in %s "
+                        "Gemini model %s is temporarily unavailable for %s; retrying in %s "
                         "seconds (retry %s/%s).",
                         model,
                         task,
                         delay,
                         retry_index + 1,
-                        MAX_RATE_LIMIT_RETRIES,
+                        retry_limit,
                     )
                     time.sleep(delay)
                     continue
                 if model_index + 1 < len(model_chain):
                     next_model = model_chain[model_index + 1]
                     logger.warning(
-                        "Gemini model %s remains rate-limited; switching %s to %s.",
+                        "Gemini model %s failed with %s; switching %s to %s.",
                         model,
+                        error.status or error.code,
                         task,
                         next_model,
                     )
                     break
+                raise
                 raise
     raise RuntimeError(f"No Gemini model was available for {task}.")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from google import genai
 from google.genai import types
@@ -26,6 +26,8 @@ from yt_tier1_engine.research import EvidenceClaim, ResearchDossier
 
 FORMAT_STYLES = ("case_study", "chronological", "comparison")
 CUSTOM_VISUAL_TYPES = {"custom_chart", "callout_card", "primary_doc"}
+TARGET_MIN_NARRATION_WORDS = 1300
+SHORT_SCRIPT_TOLERANCE_WORDS = 10
 
 
 class ThumbnailConcept(BaseModel):
@@ -259,9 +261,11 @@ def _validate_body(
 
     word_counts = [len(scene.narration.split()) for scene in body.scenes]
     total_words = sum(word_counts)
-    if not 1300 <= total_words <= 1600:
+    minimum_words = TARGET_MIN_NARRATION_WORDS - SHORT_SCRIPT_TOLERANCE_WORDS
+    if not minimum_words <= total_words <= 1600:
         raise ValueError(
-            f"Script narration must contain 1,300-1,600 words; got {total_words}."
+            "Script narration must contain 1,290-1,600 words; got "
+            f"{total_words}. Drafts 1,290-1,299 words are allowed with a Gate 1 review note."
         )
     custom_words = sum(
         word_count
@@ -307,6 +311,12 @@ def _build_script_artifact(
         if fact_check_required
         else []
     )
+    if total_words < TARGET_MIN_NARRATION_WORDS:
+        shortfall = TARGET_MIN_NARRATION_WORDS - total_words
+        review_flags.append(
+            f"Narration is {shortfall} word(s) below the 1,300-word target "
+            f"({total_words} total); confirm completeness before Gate 1 approval."
+        )
     for scene in body.scenes:
         source_urls: list[str] = []
         for fact_ref in scene.claim_refs:
@@ -525,7 +535,10 @@ def generate_script(
     output_dir: str | Path,
     weekly_feedback_path: str | Path = "data/weekly_feedback.md",
     allow_uncorroborated: bool = False,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> Path:
+    report = progress_callback or (lambda _progress, _message: None)
+    report(3, "Loading the research dossier and script settings")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is required for script generation.")
 
@@ -555,6 +568,7 @@ def generate_script(
     client = None
     try:
         client = genai.Client(api_key=api_key)
+        report(10, "Asking Gemini for titles, thumbnails, and opening hook")
         package = PackagingPass.model_validate_json(
             _structured_response(
                 client,
@@ -574,6 +588,7 @@ def generate_script(
             claim_catalog,
             allow_uncorroborated=allow_uncorroborated,
         )
+        report(48, "Packaging checked; asking Gemini for narration scenes")
         body = BodyPass.model_validate_json(
             _structured_response(
                 client,
@@ -590,6 +605,7 @@ def generate_script(
                 task="script body",
             )
         )
+        report(84, "Checking scene order, claims, and visual structure")
         artifact = _build_script_artifact(
             video_id=resolved_video_id,
             dossier=dossier,
@@ -606,6 +622,7 @@ def generate_script(
             client.close()
 
     script_json = artifact.model_dump_json(indent=2)
+    report(95, "Saving the validated script package")
     run_directory = Path(output_dir) / str(resolved_video_id)
     run_directory.mkdir(parents=True, exist_ok=True)
     script_path = run_directory / "script.json"

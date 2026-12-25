@@ -10,7 +10,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from yt_tier1_engine.db import create_topic_video, initialize_database, list_videos
+from yt_tier1_engine.db import approve_rendered_video, create_topic_video, initialize_database, list_videos
 from yt_tier1_engine.ingest import ingest_topics
 from yt_tier1_engine.research import research_video
 from yt_tier1_engine.script_gen import generate_script
@@ -92,6 +92,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use optional faster-whisper transcription instead of script-synced captions",
     )
+    approve = commands.add_parser("approve-video", help="Review and approve a rendered video (Gate 2)")
+    approve.add_argument("--video-id", type=int, required=True)
+    approve.add_argument("--notes", default="", help="QA checklist notes")
+    approve.add_argument("--synthetic-disclosure", choices=("yes", "no"), default="no")
+    approve.add_argument("--output-dir", type=Path, default=Path("data/runs"))
+
+    upload = commands.add_parser("upload", help="Upload a QA-approved video to YouTube")
+    upload.add_argument("--video-id", type=int, required=True)
+    upload.add_argument("--privacy", choices=("private", "unlisted"), default="private")
+    upload.add_argument("--dry-run", action="store_true")
+    upload.add_argument("--output-dir", type=Path, default=Path("data/runs"))
     return parser
 
 
@@ -173,6 +184,36 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Captions: {result.captions}")
             print(f"Thumbnails: {', '.join(str(path) for path in result.thumbnails)}")
             print(f"TTS characters: {result.tts_char_count}")
+            return 0
+
+        if args.command == "approve-video":
+            final_video = args.output_dir / str(args.video_id) / "final.mp4"
+            if not final_video.is_file() or final_video.stat().st_size <= 0:
+                raise ValueError(f"Rendered video is missing or empty: {final_video}")
+            approved_at = approve_rendered_video(
+                args.database, args.video_id, notes=args.notes,
+                synthetic_disclosure=args.synthetic_disclosure == "yes",
+            )
+            print(f"Video #{args.video_id} approved for QA at {approved_at}.")
+            return 0
+
+        if args.command == "upload":
+            from yt_tier1_engine.upload_yt import UploadPlan, upload_video
+
+            result = upload_video(
+                args.database, args.video_id, output_dir=args.output_dir,
+                privacy=args.privacy, dry_run=args.dry_run,
+            )
+            if isinstance(result, UploadPlan):
+                print("Dry run validated upload metadata and artifacts:")
+                print(f"Title: {result.metadata.title}")
+                print(f"Description:\n{result.metadata.description}")
+                print(f"Privacy: {result.privacy}")
+                print(f"Synthetic media: {result.contains_synthetic_media}")
+                print(f"Thumbnail: {result.thumbnail_path or 'none'}")
+                print(f"Captions: {result.captions_path or 'none'}")
+            else:
+                print(f"YouTube Studio: https://studio.youtube.com/video/{result}/edit")
             return 0
 
         videos = list_videos(args.database)

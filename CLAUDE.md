@@ -55,8 +55,9 @@ approval, or revenue.
 - Scoring and research use ordered model chains from `config/niche_config.yaml`.
   Scoring prioritizes high-throughput Flash-Lite models; research prioritizes
   stronger Flash models, then falls back to Flash-Lite models. Script generation
-  uses its own similarly ordered chain. Only 429 / `RESOURCE_EXHAUSTED` errors
-  trigger retry and model failover.
+  uses its own similarly ordered chain. 429 / `RESOURCE_EXHAUSTED` errors retry
+  up to three times before failover; 503 / `UNAVAILABLE` errors retry once and
+  then fail over to the next configured model. Other API errors remain explicit.
 - Research first uses Gemini Google Search grounding with bounded quota retries
   and configured model failover. If grounding quota is exhausted, it extracts the
   topic's primary source with browser headers and trafilatura, then retries
@@ -76,15 +77,21 @@ approval, or revenue.
 - Script prompts require a concrete opening hook, conversational active-voice
   narration, at most one natural spoken caveat for uncorroborated dossiers,
   3-8 word on-screen headlines, concise takeaways, and 2-4 word stock-search
-  keywords. These prompts are currently inline in `script_gen.py`.
+  keywords. The body targets 1,300-1,600 words; drafts 1,290-1,299 words are
+  saved with a Gate 1 shortfall note rather than rejected. These prompts are
+  currently inline in `script_gen.py`.
 - A local Python-served dashboard presents Discover, Research, Script, and
   Video as sequential tabs, with a shield popover for connection readiness and
   recent activity retained below the active stage.
 - The dashboard supports topic submission, background ingest/research/draft
   jobs, dossier/script review, and explicit `PACKAGED` -> `SCRIPT_APPROVED`
-  human approval. The Video tab queues rendering only from `SCRIPT_APPROVED`
-  and previews or downloads local rendered MP4/captions using a contained,
-  byte-range-capable media route.
+  human approval. Recent activity shows a progress bar and latest stage for
+  active jobs; render jobs report phase and per-scene progress. Ingest, research,
+  and draft report local workflow phases around their existing Gemini requests;
+  no extra model calls are made to report progress. The Video tab queues
+  rendering only from `SCRIPT_APPROVED` and previews or
+  downloads local rendered MP4/captions using a contained, byte-range-capable
+  media route.
 - Failed background tasks expose a Retry task button in Recent activity. Retried
   jobs preserve the original operation and video/ingest parameters, and each
   failed attempt remains individually visible.
@@ -532,3 +539,32 @@ files.
    before considering any scheduling or publication.
 2. Research and draft another queued topic when Gemini capacity is available;
    review its dossier and citations before approval.
+
+### 2026-12-26 — Gemini unavailable-model failover
+
+- A live script draft reached Gemini but failed with `503 UNAVAILABLE` during
+  high demand. The configured four-model script chain did not help because the
+  shared fallback code previously advanced only for 429 / `RESOURCE_EXHAUSTED`.
+- Added one retry for 503 / `UNAVAILABLE`, then advance to the next configured
+  model. Existing three-retry rate-limit handling remains unchanged; other API
+  errors such as invalid schemas still fail immediately.
+- Added regression coverage for retrying and switching models after 503.
+- Validation: focused Gemini fallback tests pass; `git diff --check` passes.
+
+### 2026-12-26 — Dashboard activity progress
+
+- Added progress and current-stage fields to background jobs. The Recent
+  activity cards show workflow phases around existing research, draft, and
+  ingestion operations, and per-scene progress for visuals, TTS audio, and
+  FFmpeg video builds. No extra Gemini calls are used for progress.
+- Added a regression test proving progress updates remain visible while a job is
+  running and complete at 100 percent when it succeeds.
+- Validation: focused dashboard tests pass; `git diff --check` passes.
+
+### 2026-12-26 — Small script shortfall review
+
+- Relaxed script length validation by 10 words (minimum 1,290) so a 1,290-1,299
+  word result is saved as `PACKAGED` with a clear Gate 1 review note. Larger
+  shortfalls and scripts over 1,600 words remain validation errors.
+- No extra Gemini request is made to pad a short draft; Gate 1 approval is the
+  human decision to accept the final script as written.

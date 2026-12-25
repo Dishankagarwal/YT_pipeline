@@ -494,6 +494,14 @@ h1 {
 .job-status.succeeded { color: var(--accent); }
 .job-status.failed { color: var(--danger); }
 .job-time, .job-message { margin: 6px 0 0; color: #89968b; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.job-progress-block { margin-top: 9px; }
+.job-progress-line { display: flex; justify-content: space-between; gap: 10px; color: #b6c2b3; font-size: 10px; }
+.job-stopped { margin: 6px 0 0; color: var(--warning); font-size: 10px; }
+.job-progress-percent { color: var(--accent); font-variant-numeric: tabular-nums; }
+.job-progress { display: block; width: 100%; height: 7px; margin-top: 5px; overflow: hidden; border: 0; border-radius: 10px; background: #29352d; accent-color: var(--accent); }
+.job-progress::-webkit-progress-bar { border-radius: 10px; background: #29352d; }
+.job-progress::-webkit-progress-value { border-radius: 10px; background: var(--accent); transition: width .35s ease; }
+.job-progress::-moz-progress-bar { border-radius: 10px; background: var(--accent); }
 .job-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 .retry-button { min-height: 32px; padding: 0 12px; font-size: 10px; }
 .count-pill { border: 1px solid #46543e; border-radius: 20px; padding: 5px 9px; color: #d3e6ab; background: #293323; font-size: 9px; font-weight: 650; white-space: nowrap; }

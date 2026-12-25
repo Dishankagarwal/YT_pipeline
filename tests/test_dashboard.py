@@ -322,6 +322,33 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(failed_job["status"], "failed")
         self.assertIn("expected test failure", failed_job["error"])
 
+    def test_background_job_exposes_live_progress_and_latest_stage(self) -> None:
+        reported = threading.Event()
+        release = threading.Event()
+
+        def long_task(report):
+            report(47, "Encoding scene 3/6")
+            reported.set()
+            release.wait(timeout=2)
+            return {"ok": True}
+
+        job = self.jobs.submit("build", self.video_id, lambda: None, progress_action=long_task)
+        try:
+            self.assertTrue(reported.wait(timeout=2))
+            current = self.jobs.get(job["job_id"])
+            self.assertEqual(current["status"], "running")
+            self.assertEqual(current["progress"], 47)
+            self.assertEqual(current["progress_message"], "Encoding scene 3/6")
+        finally:
+            release.set()
+        for _ in range(100):
+            current = self.jobs.get(job["job_id"])
+            if current["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(current["status"], "succeeded")
+        self.assertEqual(current["progress"], 100)
+
     def test_failed_job_can_be_retried_with_the_same_operation_and_video(self) -> None:
         attempts = 0
 

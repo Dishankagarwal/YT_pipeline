@@ -10,7 +10,7 @@ import subprocess
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from yt_tier1_engine.db import (
     get_asset_licenses,
@@ -797,8 +797,11 @@ def build_approved_video(
     video_id: int,
     output_dir: str | Path = "data/runs",
     use_whisper: bool = False,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> RenderResult:
     """Build outputs for one SCRIPT_APPROVED video, then advance it to RENDERED."""
+    report = progress_callback or (lambda _progress, _message: None)
+    report(1, "Checking approval and render settings")
     video = get_dashboard_video(database_path, video_id)
     if video is None:
         raise LookupError(f"Video #{video_id} was not found.")
@@ -814,6 +817,7 @@ def build_approved_video(
         )
     engine = _render_engine()
 
+    report(5, "Loading the approved script and research files")
     raw_script = get_script_package(database_path, video_id)
     if raw_script is None:
         raise LookupError(f"Video #{video_id} has no saved script package.")
@@ -836,6 +840,7 @@ def build_approved_video(
     if not isinstance(dossier, dict):
         raise ValueError("Research dossier must contain a JSON object.")
 
+    report(10, "Generating scene visuals and charts")
     visuals = render_scene_visuals(
         database_path=database_path,
         video_id=video_id,
@@ -843,25 +848,36 @@ def build_approved_video(
         dossier=dossier,
         output_dir=run_directory / "visuals",
         render_charts=engine == "ffmpeg",
+        progress_callback=lambda percent, message: report(
+            10 + round(percent * 0.22), message
+        ),
     )
+    report(32, "Creating thumbnail options")
     thumbnails = generate_thumbnails(script=script, output_dir=run_directory)
+    report(37, "Generating narration audio for each scene")
     audio_tracks = generate_scene_audio(
         database_path=database_path,
         video_id=video_id,
         scenes=script.scenes,
         output_dir=run_directory / "audio",
         provider=provider,
+        progress_callback=lambda percent, message: report(
+            37 + round(percent * 0.21), message
+        ),
     )
+    report(58, "Checking scene audio and matching visuals")
     if set(visuals) != {audio.scene_id for audio in audio_tracks}:
         raise ValueError("Each scene must have exactly one visual and one audio track.")
 
     durations: dict[int, float] = {}
-    for audio in audio_tracks:
+    for index, audio in enumerate(audio_tracks, start=1):
         durations[audio.scene_id] = _probe_duration(audio.audio_path)
+        report(58 + round(7 * index / len(audio_tracks)), f"Measuring audio {index}/{len(audio_tracks)}")
 
     final_video = run_directory / "final.mp4"
     captions_path = run_directory / "captions.srt"
     if engine == "remotion":
+        report(67, "Building captions and Remotion project")
         if use_whisper:
             write_whisper_captions(audio_tracks, captions_path)
         else:
@@ -887,15 +903,18 @@ def build_approved_video(
             manifest,
             run_directory / "render_manifest.json",
         )
+        report(73, "Rendering the assembled video with Remotion")
         render_with_remotion(
             manifest_path=manifest_path,
             public_dir=public_dir,
             output_path=final_video,
         )
+        report(89, "Remotion render finished; checking outputs")
     else:
         segments_directory = run_directory / "segments"
         segments: list[Path] = []
-        for audio in audio_tracks:
+        report(67, "Rendering video scenes with FFmpeg")
+        for index, audio in enumerate(audio_tracks, start=1):
             segment_path = segments_directory / f"scene_{audio.scene_id}.mp4"
             segments.append(
                 render_scene_segment(
@@ -905,12 +924,15 @@ def build_approved_video(
                     output_path=segment_path,
                 )
             )
+            report(67 + round(20 * index / len(audio_tracks)), f"Rendered scene {index}/{len(audio_tracks)}")
+        report(89, "Combining scenes and writing captions")
         _concat_segments(segments, run_directory, final_video)
         if use_whisper:
             write_whisper_captions(audio_tracks, captions_path)
         else:
             write_script_captions(audio_tracks, durations, captions_path)
 
+    report(96, "Validating video, captions, and thumbnails")
     _verify_outputs(final_video, captions_path, thumbnails)
     transition_video(database_path, video_id, "RENDERED")
     return RenderResult(

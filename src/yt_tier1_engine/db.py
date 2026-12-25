@@ -156,6 +156,16 @@ def initialize_database(database_path: str | Path) -> None:
             connection.execute(
                 "ALTER TABLE videos ADD COLUMN tts_char_count INTEGER NOT NULL DEFAULT 0"
             )
+        video_migrations = {
+            "qa_notes": "TEXT NOT NULL DEFAULT ''",
+            "qa_approved_at": "TEXT",
+            "synthetic_disclosure": "INTEGER",
+            "youtube_video_id": "TEXT",
+            "youtube_url": "TEXT",
+        }
+        for column, definition in video_migrations.items():
+            if column not in video_columns:
+                connection.execute(f"ALTER TABLE videos ADD COLUMN {column} {definition}")
         topic_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(topics)")
         }
@@ -835,3 +845,54 @@ def transition_video(
             "UPDATE videos SET status = ?, updated_at = ? WHERE id = ?",
             (new_status, _utc_now(), video_id),
         )
+
+
+def approve_rendered_video(
+    database_path: str | Path,
+    video_id: int,
+    *,
+    notes: str = "",
+    synthetic_disclosure: bool = False,
+) -> str:
+    """Atomically record Gate 2 QA approval for a rendered video."""
+    now = _utc_now()
+    with _connect(database_path) as connection:
+        cursor = connection.execute(
+            """UPDATE videos SET status = 'QA_APPROVED', qa_notes = ?,
+               qa_approved_at = ?, synthetic_disclosure = ?, updated_at = ?
+               WHERE id = ? AND status = 'RENDERED'""",
+            (notes, now, int(synthetic_disclosure), now, video_id),
+        )
+        if cursor.rowcount:
+            return now
+        row = connection.execute("SELECT status FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if row is None:
+            raise LookupError(f"Video not found: {video_id}")
+        raise ValueError(f"Only RENDERED videos can be approved; video #{video_id} is {row['status']}.")
+
+
+def get_upload_record(database_path: str | Path, video_id: int) -> dict[str, object] | None:
+    with _connect(database_path) as connection:
+        row = connection.execute(
+            "SELECT status, synthetic_disclosure, youtube_video_id, youtube_url FROM videos WHERE id = ?",
+            (video_id,),
+        ).fetchone()
+    return None if row is None else dict(row)
+
+
+def record_uploaded_video(database_path: str | Path, video_id: int, youtube_video_id: str) -> str:
+    """Atomically save the YouTube identity and advance QA_APPROVED to UPLOADED."""
+    now = _utc_now()
+    youtube_url = f"https://www.youtube.com/watch?v={youtube_video_id}"
+    with _connect(database_path) as connection:
+        cursor = connection.execute(
+            """UPDATE videos SET status = 'UPLOADED', youtube_video_id = ?,
+               youtube_url = ?, updated_at = ? WHERE id = ? AND status = 'QA_APPROVED'""",
+            (youtube_video_id, youtube_url, now, video_id),
+        )
+        if cursor.rowcount:
+            return youtube_url
+        row = connection.execute("SELECT status FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if row is None:
+            raise LookupError(f"Video not found: {video_id}")
+        raise ValueError(f"Only QA_APPROVED videos can be uploaded; video #{video_id} is {row['status']}.")

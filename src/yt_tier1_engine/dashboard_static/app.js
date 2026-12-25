@@ -203,6 +203,32 @@ function renderJobs(jobs) {
       node("span", `job-status ${job.status}`, job.status),
     );
     row.append(top, node("p", "job-time", new Date(job.created_at).toLocaleString()));
+    if (job.status === "queued" || job.status === "running") {
+      const progressBlock = node("div", "job-progress-block");
+      const progressLine = node("div", "job-progress-line");
+      const activityLabels = {
+        ingest: "Collecting and scoring topics",
+        research: "Researching and validating sources",
+        draft: "Generating script with Gemini",
+      };
+      progressLine.append(node(
+        "span",
+        "job-progress-message",
+        job.progress_message || (activityLabels[job.operation] ?? "Working"),
+      ));
+      if (Number.isFinite(job.progress)) {
+        progressLine.append(node("span", "job-progress-percent", `${job.progress}%`));
+      }
+      const progressBar = node("progress", "job-progress");
+      progressBar.max = 100;
+      progressBar.setAttribute("aria-label", `${job.operation} progress`);
+      if (Number.isFinite(job.progress)) progressBar.value = job.progress;
+      else progressBar.removeAttribute("value");
+      progressBlock.append(progressLine, progressBar);
+      row.append(progressBlock);
+    } else if (job.status === "failed" && job.progress_message) {
+      row.append(node("p", "job-progress-message job-stopped", job.progress_message));
+    }
     if (job.error) row.append(node("p", "job-message", job.error));
     if (job.result && job.result.queued_count !== undefined) {
       row.append(node("p", "job-message", `${job.result.queued_count} new topic(s) queued.`));
@@ -422,6 +448,38 @@ function renderVideoStage(content, data) {
     if (data.captions_url) links.append(mediaLink(data.captions_url, "Download captions"));
     videoSection.append(links);
     videoSection.append(node("p", "panel-intro", "Your rendered video is stored locally. Review it and its captions before any publishing step."));
+    if (data.status === "RENDERED") {
+      const qa = section("Gate 2 · Human QA approval");
+      qa.append(node("p", "", "Confirm the finished video and captions, then record any checklist notes and the synthetic or altered content disclosure."));
+      const notes = node("textarea", "input textarea");
+      notes.rows = 3;
+      notes.maxLength = 5000;
+      notes.placeholder = "QA checklist notes (optional)";
+      qa.append(notes);
+      const disclosureLabel = node("label", "field-label", "Contains altered or synthetic content");
+      const disclosure = node("select", "input");
+      disclosure.append(new Option("No", "false"), new Option("Yes", "true"));
+      disclosureLabel.append(disclosure);
+      qa.append(disclosureLabel);
+      const approve = node("button", "button button-warning", "Approve video for upload");
+      approve.type = "button";
+      approve.addEventListener("click", async () => {
+        approve.disabled = true;
+        try {
+          await request(`/api/videos/${data.video_id}/approve-video`, {
+            method: "POST",
+            body: JSON.stringify({ notes: notes.value, synthetic_disclosure: disclosure.value === "true" }),
+          });
+          showToast("Gate 2 approved. The video is ready for upload.");
+          await loadOverview();
+        } catch (error) {
+          showToast(error.message, true);
+          approve.disabled = false;
+        }
+      });
+      qa.append(approve);
+      content.append(qa);
+    }
   } else if (data.status === "SCRIPT_APPROVED") {
     videoSection.append(node("p", "", "The approved script is ready for 1080p rendering. This step may use configured voice services and requires FFmpeg."));
     videoSection.append(actionButton("Build 1080p video", "build", data.video_id, "button-primary"));

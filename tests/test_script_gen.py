@@ -189,6 +189,7 @@ class ScriptGenerationTests(unittest.TestCase):
             SimpleNamespace(text=json.dumps(body_payload(self.hook))),
         ]
 
+        progress_updates = []
         script_path = generate_script(
             database_path=self.database_path,
             video_id=self.video_id,
@@ -196,6 +197,9 @@ class ScriptGenerationTests(unittest.TestCase):
             api_key="gemini-key",
             output_dir=self.root / "runs",
             weekly_feedback_path=self.root / "weekly_feedback.md",
+            progress_callback=lambda progress, message: progress_updates.append(
+                (progress, message)
+            ),
         )
 
         artifact = json.loads(script_path.read_text(encoding="utf-8"))
@@ -240,6 +244,8 @@ class ScriptGenerationTests(unittest.TestCase):
             script_path.read_text(encoding="utf-8").strip(),
         )
         self.assertEqual(client.models.generate_content.call_count, 2)
+        self.assertIn("Asking Gemini for titles, thumbnails, and opening hook", [item[1] for item in progress_updates])
+        self.assertIn("narration scenes", progress_updates[2][1])
         for request in client.models.generate_content.call_args_list:
             config = request.kwargs["config"]
             self.assertIsNone(config.tools)
@@ -304,6 +310,33 @@ class ScriptGenerationTests(unittest.TestCase):
         self.assertIn("first 15 seconds must open on concrete tension", body_prompt)
         self.assertIn("do not repeat caveat wording across consecutive scenes", body_prompt)
         self.assertIn("2-4 plain search keywords", body_prompt)
+        self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_script_ten_words_below_target_is_saved_with_gate_one_review_note(
+        self, client_factory
+    ) -> None:
+        client = client_factory.return_value
+        body = body_payload(self.hook)
+        body["scenes"][-1]["narration"] = " ".join(
+            body["scenes"][-1]["narration"].split()[:30]
+        )
+        client.models.generate_content.side_effect = [
+            SimpleNamespace(text=json.dumps(package_payload(self.hook))),
+            SimpleNamespace(text=json.dumps(body)),
+        ]
+
+        script_path = generate_script(
+            database_path=self.database_path,
+            video_id=self.video_id,
+            config_path=self.config_path,
+            api_key="gemini-key",
+            output_dir=self.root / "runs",
+        )
+
+        artifact = json.loads(script_path.read_text(encoding="utf-8"))
+        self.assertEqual(artifact["narration_word_count"], 1290)
+        self.assertTrue(any("10 word(s) below" in flag for flag in artifact["review_flags"]))
         self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
 
     @patch("yt_tier1_engine.script_gen.genai.Client")

@@ -102,7 +102,9 @@ python -m yt_tier1_engine draft --video-id 1 --allow-uncorroborated
 
 `draft` requires a saved `RESEARCHED` dossier and `GEMINI_API_KEY`. It runs a
 packaging pass first (three title options, three thumbnail concepts, and a
-75–90-word hook), then a body pass for a 1,300–1,600-word script. Scene claim
+75–90-word hook), then a body pass targeting 1,300–1,600 words. A script that is
+up to 10 words below target is saved with a Gate 1 review note instead of
+failing generation; shorter drafts still fail validation. Scene claim
 references and source URLs are derived from the dossier; chart specifications
 are copied from its verified datasets. The format rotates among case-study,
 chronological, and comparison styles. Optional `data/weekly_feedback.md` informs

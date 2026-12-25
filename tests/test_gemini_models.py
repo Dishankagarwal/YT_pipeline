@@ -75,6 +75,32 @@ class GeminiModelFallbackTests(unittest.TestCase):
 
         self.assertEqual(client.models.generate_content.call_count, 1)
 
+    @patch("yt_tier1_engine.gemini_models.time.sleep")
+    def test_retries_then_falls_back_when_model_is_unavailable(self, sleep) -> None:
+        client = SimpleNamespace(models=SimpleNamespace(generate_content=Mock()))
+        unavailable = errors.APIError(
+            503,
+            {"error": {"status": "UNAVAILABLE", "message": "High demand"}},
+        )
+        success = SimpleNamespace(text="ok")
+        client.models.generate_content.side_effect = [unavailable, unavailable, success]
+
+        response, selected_model = generate_content_with_fallback(
+            client,
+            model_chain=("busy-model", "available-model"),
+            contents="test",
+            config=types.GenerateContentConfig(),
+            task="test task",
+        )
+
+        self.assertIs(response, success)
+        self.assertEqual(selected_model, "available-model")
+        self.assertEqual(
+            [item.kwargs["model"] for item in client.models.generate_content.call_args_list],
+            ["busy-model", "busy-model", "available-model"],
+        )
+        self.assertEqual(sleep.call_args_list, [call(1)])
+
 
 if __name__ == "__main__":
     unittest.main()

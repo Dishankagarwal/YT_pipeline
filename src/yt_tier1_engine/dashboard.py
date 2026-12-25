@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from yt_tier1_engine.db import (
     VIDEO_STATES,
+    approve_rendered_video,
     create_topic_video,
     get_asset_licenses,
     get_dashboard_video,
@@ -62,7 +63,13 @@ def _serialize_result(result: Any) -> Any:
 class JobManager:
     def __init__(self) -> None:
         self._jobs: dict[str, dict[str, Any]] = {}
-        self._actions: dict[str, Callable[[], Any]] = {}
+        self._actions: dict[
+            str,
+            tuple[
+                Callable[[], Any],
+                Callable[[Callable[[int, str], None]], Any] | None,
+            ],
+        ] = {}
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(
             max_workers=1,
@@ -76,6 +83,7 @@ class JobManager:
         action: Callable[[], Any],
         *,
         retry_of: str | None = None,
+        progress_action: Callable[[Callable[[int, str], None]], Any] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if any(
@@ -93,30 +101,51 @@ class JobManager:
                 "retry_of": retry_of,
                 "retryable": True,
                 "status": "queued",
+                "progress": None,
+                "progress_message": "Queued",
                 "created_at": _utc_now(),
                 "started_at": None,
                 "completed_at": None,
                 "result": None,
                 "error": None,
             }
-            self._actions[job_id] = action
-        self._executor.submit(self._run, job_id, action)
+            self._actions[job_id] = (action, progress_action)
+        self._executor.submit(self._run, job_id, action, progress_action)
         return self.get(job_id)
 
-    def _run(self, job_id: str, action: Callable[[], Any]) -> None:
+    def _run(
+        self,
+        job_id: str,
+        action: Callable[[], Any],
+        progress_action: Callable[[Callable[[int, str], None]], Any] | None,
+    ) -> None:
         self._update(
             job_id,
             status="running",
             started_at=_utc_now(),
+            progress=0 if progress_action else None,
+            progress_message="Starting" if progress_action else "Working",
         )
         try:
-            result = _serialize_result(action())
+            if progress_action:
+                def report(progress: int, message: str) -> None:
+                    self._update(
+                        job_id,
+                        progress=max(0, min(99, int(progress))),
+                        progress_message=message,
+                    )
+
+                result = _serialize_result(progress_action(report))
+            else:
+                result = _serialize_result(action())
         except Exception as error:
             error_text = f"{type(error).__name__}: {error}"
             LOGGER.error("Dashboard job %s failed: %s", job_id, error_text)
+            current = self.get(job_id) or {}
             self._update(
                 job_id,
                 status="failed",
+                progress_message=f"Stopped during: {current.get('progress_message', 'work')}",
                 completed_at=_utc_now(),
                 error=error_text,
             )
@@ -124,6 +153,8 @@ class JobManager:
             self._update(
                 job_id,
                 status="succeeded",
+                progress=100,
+                progress_message="Complete",
                 completed_at=_utc_now(),
                 result=result,
                 retryable=False,
@@ -154,9 +185,10 @@ class JobManager:
                 raise RuntimeError("Only failed jobs can be retried.")
             if not job["retryable"]:
                 raise RuntimeError("This failed job has already been retried.")
-            action = self._actions.get(job_id)
-            if action is None:
+            retry_actions = self._actions.get(job_id)
+            if retry_actions is None:
                 raise RuntimeError("This job is no longer available for retry.")
+            action, progress_action = retry_actions
             operation = job["operation"]
             video_id = job["video_id"]
             job["retryable"] = False
@@ -166,6 +198,7 @@ class JobManager:
                 video_id,
                 action,
                 retry_of=job_id,
+                progress_action=progress_action,
             )
         except RuntimeError:
             with self._lock:
@@ -442,9 +475,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 limit=limit,
             )
 
-        return self.state.jobs.submit("ingest", None, action)
+        return self.state.jobs.submit(
+            "ingest",
+            None,
+            action,
+            progress_action=lambda report: ingest_topics(
+                database_path=self.state.database_path,
+                config_path=self.state.config_path,
+                gemini_api_key=os.environ.get("GEMINI_API_KEY"),
+                youtube_api_key=os.environ.get("YOUTUBE_API_KEY"),
+                sec_user_agent=os.environ.get("SEC_USER_AGENT"),
+                limit=limit,
+                progress_callback=report,
+            ),
+        )
 
     def _submit_video_job(self, operation: str, video_id: int) -> dict[str, Any]:
+        progress_action = None
         if operation == "research":
             action = lambda: research_video(
                 database_path=self.state.database_path,
@@ -452,6 +499,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 config_path=self.state.config_path,
                 api_key=os.environ.get("GEMINI_API_KEY"),
                 output_dir=self.state.output_dir,
+            )
+            progress_action = lambda report: research_video(
+                database_path=self.state.database_path,
+                video_id=video_id,
+                config_path=self.state.config_path,
+                api_key=os.environ.get("GEMINI_API_KEY"),
+                output_dir=self.state.output_dir,
+                progress_callback=report,
             )
         elif operation == "draft":
             action = lambda: generate_script(
@@ -462,6 +517,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 output_dir=self.state.output_dir,
                 allow_uncorroborated=True,
             )
+            progress_action = lambda report: generate_script(
+                database_path=self.state.database_path,
+                video_id=video_id,
+                config_path=self.state.config_path,
+                api_key=os.environ.get("GEMINI_API_KEY"),
+                output_dir=self.state.output_dir,
+                allow_uncorroborated=True,
+                progress_callback=report,
+            )
         else:
             from yt_tier1_engine.render import build_approved_video
 
@@ -470,7 +534,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 video_id=video_id,
                 output_dir=self.state.output_dir,
             )
-        return self.state.jobs.submit(operation, video_id, action)
+        if operation == "build":
+            progress_action = lambda report: build_approved_video(
+                database_path=self.state.database_path,
+                video_id=video_id,
+                output_dir=self.state.output_dir,
+                progress_callback=report,
+            )
+        return self.state.jobs.submit(
+            operation, video_id, action, progress_action=progress_action
+        )
 
     def do_POST(self) -> None:
         if not self._require_local_origin():
@@ -529,7 +602,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
 
             match = re.fullmatch(
-                r"/api/videos/(\d+)/(research|draft|approve-script|build)",
+                r"/api/videos/(\d+)/(research|draft|approve-script|build|approve-video)",
                 path,
             )
             if match:
@@ -538,6 +611,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 video = get_dashboard_video(self.state.database_path, video_id)
                 if video is None:
                     self._send_json(404, {"error": "Video not found."})
+                    return
+                if operation == "approve-video":
+                    final_video = self.state.output_dir / str(video_id) / "final.mp4"
+                    if not final_video.is_file() or final_video.stat().st_size <= 0:
+                        self._send_json(409, {"error": "A non-empty final.mp4 is required for Gate 2."})
+                        return
+                    notes = payload.get("notes", "")
+                    disclosure = payload.get("synthetic_disclosure", False)
+                    if not isinstance(notes, str) or not isinstance(disclosure, bool):
+                        raise ValueError("QA notes must be text and synthetic_disclosure must be boolean.")
+                    approve_rendered_video(
+                        self.state.database_path, video_id, notes=notes,
+                        synthetic_disclosure=disclosure,
+                    )
+                    self._send_json(200, {"video_id": video_id, "status": "QA_APPROVED"})
                     return
                 if operation in {"research", "draft"}:
                     expected_status = (

@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -813,15 +813,22 @@ def render_scene_visuals(
     pexels_api_key: str | None = None,
     pixabay_api_key: str | None = None,
     render_charts: bool = True,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> dict[int, SceneVisual]:
     visual_directory = Path(output_dir)
     visual_directory.mkdir(parents=True, exist_ok=True)
     generated: dict[int, SceneVisual] = {}
     selected_title = str(_value(script, "selected_title"))
 
-    for scene in _value(script, "scenes"):
+    scenes = list(_value(script, "scenes"))
+    report = progress_callback or (lambda _progress, _message: None)
+    for index, scene in enumerate(scenes, start=1):
         scene_id = int(_value(scene, "scene_id"))
         visual_type = str(_value(scene, "visual_type"))
+        report(
+            round(100 * (index - 1) / len(scenes)),
+            f"Preparing visual {index}/{len(scenes)} ({visual_type.replace('_', ' ')})",
+        )
         if scene_id in generated or scene_id < 1:
             raise ValueError("Script scene IDs must be unique positive integers.")
         if visual_type == "stock_video":
@@ -859,6 +866,7 @@ def render_scene_visuals(
         generated[scene_id] = SceneVisual(scene_id, path, False)
     if not generated:
         raise ValueError("Script contains no scenes to illustrate.")
+    report(100, f"Prepared {len(generated)} scene visuals")
     return generated
 
 

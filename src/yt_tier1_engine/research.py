@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import urllib.error
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 
@@ -347,7 +347,10 @@ def research_video(
     config_path: str | Path,
     api_key: str | None,
     output_dir: str | Path,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> Path:
+    report = progress_callback or (lambda _progress, _message: None)
+    report(3, "Loading the topic and research settings")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is required for grounded research.")
     topic = get_discovered_video(database_path, video_id)
@@ -372,6 +375,7 @@ def research_video(
     extracted_sources: list[dict[str, str]] = []
     try:
         client = genai.Client(api_key=api_key)
+        report(12, "Asking Gemini to research and cite sources")
         try:
             grounded, _used_model = generate_content_with_fallback(
                 client,
@@ -387,6 +391,7 @@ def research_video(
             if error.code != 429 and error.status != "RESOURCE_EXHAUSTED":
                 raise
             research_mode = "direct-source"
+            report(42, "Grounded search unavailable; preparing the primary source")
             LOGGER.warning(
                 "Google Search grounding quota exhausted for video %s; "
                 "falling back to direct-source research.",
@@ -432,6 +437,7 @@ def research_video(
                 ),
                 task="direct-source research",
             )
+            report(78, "Validating the source-based research dossier")
             if not getattr(direct_response, "text", None):
                 raise RuntimeError(
                     "Gemini returned an empty direct-source research dossier."
@@ -459,6 +465,7 @@ def research_video(
                     if source["url"] != topic.source_url
                 ),
             ]
+            report(52, "Collecting cited source excerpts")
             extracted_sources = _extract_grounded_text(
                 sources_to_extract,
                 max_sources + 1,
@@ -470,11 +477,13 @@ def research_video(
         if client is not None:
             client.close()
 
+    report(88, "Checking citations and source support")
     allowed_urls = {topic.source_url}
     allowed_urls.update(source["url"] for source in grounded_sources)
     _verify_citations(dossier, allowed_urls)
     _verify_extractable_source(dossier, extracted_sources)
     dossier_json = dossier.model_dump_json(indent=2)
+    report(96, "Saving the verified research dossier")
     run_directory = Path(output_dir) / str(video_id)
     run_directory.mkdir(parents=True, exist_ok=True)
     dossier_path = run_directory / "dossier.json"

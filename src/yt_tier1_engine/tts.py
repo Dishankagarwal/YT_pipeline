@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -261,6 +261,7 @@ def generate_scene_audio(
     provider: str | None = None,
     api_key: str | None = None,
     voice_id: str | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> list[SceneAudio]:
     """Create or reuse one verified MP3 per script scene, persisting exact text counts."""
     selected_provider = (provider or os.environ.get("TTS_PROVIDER", "mock")).strip().lower()
@@ -313,9 +314,15 @@ def generate_scene_audio(
     cached = {asset.scene_id: asset for asset in get_tts_scene_assets(database_path, video_id)}
     outputs: list[SceneAudio] = []
     seen_scene_ids: set[int] = set()
+    scene_list = list(scenes)
+    report = progress_callback or (lambda _progress, _message: None)
 
-    for scene in scenes:
+    for index, scene in enumerate(scene_list, start=1):
         scene_id = int(_scene_value(scene, "scene_id"))
+        report(
+            round(100 * (index - 1) / len(scene_list)),
+            f"Preparing narration audio {index}/{len(scene_list)}",
+        )
         narration = str(_scene_value(scene, "narration"))
         if scene_id < 1 or scene_id in seen_scene_ids:
             raise ValueError("Script scene IDs must be unique positive integers.")
@@ -382,6 +389,7 @@ def generate_scene_audio(
         outputs.append(
             SceneAudio(scene_id, destination, narration, char_count, selected_provider)
         )
+        report(round(100 * index / len(scene_list)), f"Narration audio ready {index}/{len(scene_list)}")
 
     if not outputs:
         raise ValueError("Cannot create TTS audio for an empty scene list.")

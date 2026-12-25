@@ -22,6 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 kokoro = ["kokoro>=0.9.4", "soundfile>=0.13", "torch>=2.2,<2.16"]
 whisper = ["faster-whisper>=1.0"]
+youtube = ["google-api-python-client>=2.120", "google-auth-oauthlib>=1.2"]
 
 [project.scripts]
 yt-tier1 = "yt_tier1_engine.cli:main"
