@@ -41,9 +41,10 @@ approval, or revenue.
   `--database <path>` before the subcommand.
 - CLI loads `.env` from the project/environment search path without overriding
   shell-provided values.
-- Ingestion uses six configured benchmark YouTube handles plus RSS, Hacker News,
-  SEC EDGAR, and arXiv feeds; candidates are scored by Gemini and inserted via
-  the shared atomic topic/video helper.
+- Ingestion uses six configured benchmark YouTube handles plus TechCrunch,
+  Ars Technica, Hacker News, and SEC EDGAR feeds; candidates are scored by Gemini
+  and inserted via the shared atomic topic/video helper. Academic arXiv ingestion
+  is disabled; previously queued arXiv topics remain in the local database.
 - Existing topic schemas are migrated additively to store source type, horizon,
   summary, and relevance score. Duplicate source URLs are skipped.
 - Evergreen/trending queue selection targets the configured ratio; when one
@@ -72,10 +73,10 @@ approval, or revenue.
 - Script scenes cite dossier claim references; chart specs and description
   sources are copied from the dossier. Generated scripts remain unapproved and
   persist `fact_check_required` when any dossier evidence is uncorroborated.
-- Script prompts require conversational, active-voice narration, a single
-  natural caveat for uncorroborated dossiers, 3-8 word on-screen headlines,
-  concise takeaways, and 2-4 word stock-search keywords. These prompts are
-  currently inline in `script_gen.py`.
+- Script prompts require a concrete opening hook, conversational active-voice
+  narration, at most one natural spoken caveat for uncorroborated dossiers,
+  3-8 word on-screen headlines, concise takeaways, and 2-4 word stock-search
+  keywords. These prompts are currently inline in `script_gen.py`.
 - A local Python-served dashboard presents Discover, Research, Script, and
   Video as sequential tabs, with a shield popover for connection readiness and
   recent activity retained below the active stage.
@@ -109,16 +110,21 @@ approval, or revenue.
 - `build --video-id <id>` accepts only `SCRIPT_APPROVED`, assembles 1920×1080
   30-fps H.264/AAC output with FFmpeg, writes script-synced SRT captions (or
   optional faster-whisper output), alternates subtle zoom-in/zoom-out motion
-  every 10 seconds within long visual scenes, verifies all deliverables, then
+  every 12 seconds within long visual scenes, verifies all deliverables, then
   advances to `RENDERED`.
 - `RENDER_ENGINE=ffmpeg|remotion` selects video assembly; the default remains
   FFmpeg. Remotion runs from the self-contained `remotion/` React/TypeScript
   project, with per-video manifests and staged local assets under the run
-  directory. Remotion scenes use animated charts from dossier data, timed
-  captions, transitions, alternating layouts/motion, and optional `BG_MUSIC_PATH`.
-  Text-heavy fallback cards are not layered beneath Remotion graphics, and old
-  scripts never use visual prompts or narration as display-copy fallbacks.
-  Remotion chart values reveal in sequence and cycle a subtle point highlight.
+  directory. Remotion divides long scenes into visual beats no longer than
+  12.4 seconds, with a new layout and alternating zoom direction; the original
+  scene audio is still played once. Scenes use animated charts from dossier
+  data, timed captions, transitions, and optional `BG_MUSIC_PATH`. Text-heavy
+  fallback cards are not layered beneath Remotion graphics, and old scripts
+  never use visual prompts or narration as display-copy fallbacks. Remotion
+  chart values reveal in sequence and cycle a subtle point highlight.
+- Missing B-roll/callout assets use a subtle animated grid-and-glow background;
+  chart labels are centered/wrapped for one- and many-point charts, value units
+  remain visible, and source attribution sits at the upper-right.
 - Automated quality checks beyond output validation, uploads, and analytics are
   not implemented yet.
 
@@ -143,8 +149,8 @@ files.
 - `.gitignore` and `.env.example` currently exist locally but are intentionally
   excluded from Git in this clone's `.git/info/exclude` following the user's
   request. Do not force-add, modify, or commit them without asking.
-- The repository is connected to `https://github.com/Dishankagarwal/YT_pipeline`
-  on branch `main`.
+- The repository is connected to `https://github.com/Dishankagarwal/youtube_pipeline`
+  and the current implementation branch is `feature/free_voice`.
 - Do not commit or push changes unless the user asks.
 
 ## Work log
@@ -488,6 +494,37 @@ files.
   skipped because FFmpeg is not on PATH); Remotion composition discovery,
   Windows H.264/AAC preview render, 1920×1080/30fps/10.005-second probe, and
   `git diff --check` pass. No paid API calls were made.
+
+### 2026-12-25 — Improve topic and Remotion quality
+
+- Removed the arXiv AI RSS source so new ingestion focuses on the six benchmark
+  channels, TechCrunch, Ars Technica, Hacker News, and SEC EDGAR. Existing
+  database entries are not removed.
+- Confirmed configured Gemini model IDs against Google's current model catalog
+  and added regression coverage for supported IDs without changing model order.
+- Tightened packaging/body prompts for a concrete first-15-second cold open,
+  plain conversational language, and at most one spoken uncertainty caveat.
+- Moved Remotion source attribution above captions, preserved non-percent chart
+  units, balanced/wrapped chart axes for small and large datasets, and added an
+  animated ambient backdrop when B-roll/callout assets are absent.
+- Validation: `python -m pytest -q` passes 93 tests; `cd remotion; npx tsc
+  --noEmit` and `git diff --check` pass. A 12-second Remotion smoke render
+  verified a 10-point `$B` chart, visible wrapped labels, and ambient backdrops
+  for asset-free callout/B-roll scenes. One existing pytest plugin deprecation
+  warning remains.
+
+### 12-second visual beats
+
+- Added Remotion manifest visual beats capped at 12 seconds nominal duration.
+  Beat transitions overlap by 12 frames, so the longest beat is 12.4 seconds;
+  layout and zoom direction alternate while audio stays on the original scene
+  and is never duplicated.
+- Hook and callout layouts now respond to beat layout changes. Ken Burns motion
+  scales with beat length; FFmpeg changes zoom direction and crop focus every
+  12 seconds without splitting audio.
+- Validation: `python -m pytest -q` passes 94 tests; Remotion TypeScript check
+  and `git diff --check` pass. One existing pytest plugin deprecation warning
+  remains. No production video was rebuilt.
 
 ## Next small steps
 

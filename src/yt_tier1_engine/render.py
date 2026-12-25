@@ -28,6 +28,7 @@ from yt_tier1_engine.visuals import (
 
 FPS = 30
 REMOTION_TRANSITION_FRAMES = 12
+REMOTION_MAX_VISUAL_BEAT_SECONDS = 12
 
 
 @dataclass(frozen=True)
@@ -171,7 +172,7 @@ def _probe_duration(audio_path: Path) -> float:
     return duration
 
 
-def _zoompan_filter(beat_seconds: float = 10.0, fps: int = 30) -> str:
+def _zoompan_filter(beat_seconds: float = 12.0, fps: int = 30) -> str:
     if beat_seconds <= 0 or fps <= 0:
         raise ValueError("Visual beat duration and frame rate must be positive.")
     beat_frames = round(beat_seconds * fps)
@@ -181,13 +182,13 @@ def _zoompan_filter(beat_seconds: float = 10.0, fps: int = 30) -> str:
     within_beat = f"mod(on,{beat_frames})"
     zoom = (
         f"if(eq({beat_index},0),"
-        f"min(1+{within_beat}*0.00027,1.08),"
-        f"max(1.08-{within_beat}*0.00027,1.0))"
+        f"min(1+{within_beat}*0.000277778,1.1),"
+        f"max(1.1-{within_beat}*0.000277778,1.0))"
     )
-    x = f"(iw-iw/zoom)*if(eq({beat_index},0),0.3,0.7)"
+    x = f"(iw-iw/zoom)*if(eq({beat_index},0),0.22,0.78)"
+    y = f"(ih-ih/zoom)*if(eq({beat_index},0),0.3,0.7)"
     return (
-        f"zoompan=z='{zoom}':x='{x}':"
-        "y='(ih-ih/zoom)/2':d=1:s=1920x1080:fps=30"
+        f"zoompan=z='{zoom}':x='{x}':y='{y}':d=1:s=1920x1080:fps=30"
     )
 
 
@@ -602,6 +603,7 @@ def build_remotion_manifest(
                 "startFrame": visual_start_frame,
                 "durationInFrames": visual_duration,
                 "audioStartFrame": audio_start_frame,
+                "audioDurationInFrames": audio_frames,
                 "audioPath": stage_asset(
                     track.audio_path,
                     f"audio_{scene_id:03}{track.audio_path.suffix.lower()}",
@@ -621,6 +623,40 @@ def build_remotion_manifest(
         )
         audio_start_frame += audio_frames
 
+    visual_beats: list[dict[str, Any]] = []
+    beat_frames = REMOTION_MAX_VISUAL_BEAT_SECONDS * fps
+    for scene_index, scene in enumerate(scenes):
+        elapsed_frames = 0
+        beat_index = 0
+        while elapsed_frames < scene["durationInFrames"]:
+            remaining_frames = scene["durationInFrames"] - elapsed_frames
+            beat_duration = min(
+                beat_frames,
+                remaining_frames,
+            )
+            beat_start_offset = elapsed_frames
+            if beat_index:
+                beat_start_offset -= REMOTION_TRANSITION_FRAMES
+                if remaining_frames <= beat_frames:
+                    beat_duration += REMOTION_TRANSITION_FRAMES
+            direction = scene["zoomDirection"]
+            if beat_index % 2:
+                direction = "out" if direction == "in" else "in"
+            visual_beats.append(
+                {
+                    **scene,
+                    "startFrame": scene["startFrame"] + beat_start_offset,
+                    "durationInFrames": beat_duration,
+                    "layout": layout_names[
+                        (scene_index + beat_index) % len(layout_names)
+                    ],
+                    "zoomDirection": direction,
+                    "beatIndex": beat_index,
+                }
+            )
+            elapsed_frames += beat_duration
+            beat_index += 1
+
     music_asset = None
     if bg_music_path is not None:
         music_asset = stage_asset(bg_music_path, "background_music" + bg_music_path.suffix.lower())
@@ -633,6 +669,7 @@ def build_remotion_manifest(
         "audioPath": scenes[0]["audioPath"],
         "captions": _read_srt_captions(captions_path, fps),
         "scenes": scenes,
+        "visualBeats": visual_beats,
         "backgroundMusicPath": music_asset,
     }
 

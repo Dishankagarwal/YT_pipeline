@@ -53,6 +53,10 @@ contact string. Gemini scores candidates 1–10. Ingestion avoids duplicate sour
 URLs and targets the configured evergreen/trending ratio; if one type is
 unavailable, it fills the requested limit from other eligible candidates when
 possible and reports that the target mix could not be met.
+The configured sources are the six benchmark channels, TechCrunch, Ars Technica,
+Hacker News, and SEC EDGAR; academic arXiv feed ingestion is disabled. This
+affects new ingestion only—older arXiv topics already in `data/pipeline.db`
+remain queued and may still be selected for research.
 
 ## Run grounded research
 
@@ -198,8 +202,28 @@ $env:RENDER_ENGINE = "remotion"
 python -m yt_tier1_engine build --video-id 1
 ```
 
+For a fresh Remotion run, ingest and queue candidates, research and draft one
+video ID, review and approve its script in the dashboard, then build it:
+
+```powershell
+$env:RENDER_ENGINE = "remotion"
+python -m yt_tier1_engine ingest --limit 10
+python -m yt_tier1_engine queue
+$videoId = 1 # Replace with the selected ID from the queue.
+python -m yt_tier1_engine research --video-id $videoId
+python -m yt_tier1_engine draft --video-id $videoId
+# Review and approve Gate 1 in the dashboard before rendering.
+python -m yt_tier1_engine build --video-id $videoId
+```
+
 The Remotion project renders a 1920×1080, 30-fps MP4 with animated dossier
-charts, scene transitions, Ken Burns motion, and SRT-synced captions. Set
+charts, scene transitions, Ken Burns motion, and SRT-synced captions. Long
+scenes are split into nominal 12-second visual beats (up to 12.4 seconds
+including crossfades), with alternating layouts and zoom direction; narration
+audio remains attached to the original scenes and is played only once. FFmpeg
+remains the default and changes its Ken Burns direction and crop focus every
+12 seconds without splitting audio.
+Existing rendered videos are not modified by this setting. Set
 `BG_MUSIC_PATH` to an owned or properly licensed local music file to add a quiet
 music bed that is reduced while narration plays. Node.js 20+ and a working
 Chromium installation are needed for Remotion; on first use, if Remotion reports

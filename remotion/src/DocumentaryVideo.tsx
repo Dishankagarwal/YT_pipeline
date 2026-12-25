@@ -39,6 +39,7 @@ type TimedScene = {
   sourceUrl: string | null;
   layout: "left" | "right" | "center";
   zoomDirection: "in" | "out";
+  beatIndex?: number;
 };
 type Caption = {startFrame: number; endFrame: number; text: string};
 export type RenderManifest = {
@@ -50,6 +51,7 @@ export type RenderManifest = {
   audioPath: string;
   captions: Caption[];
   scenes: TimedScene[];
+  visualBeats?: TimedScene[];
   backgroundMusicPath: string | null;
 };
 
@@ -66,9 +68,8 @@ const assetUrl = (path: string) => staticFile(path.replaceAll("\\", "/"));
 
 const SceneLayer: React.FC<{
   scene: TimedScene;
-  sceneIndex: number;
   selectedTitle: string;
-}> = ({scene, sceneIndex, selectedTitle}) => {
+}> = ({scene, selectedTitle}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const fadeFrames = Math.min(12, Math.floor(scene.durationInFrames / 3));
@@ -78,13 +79,12 @@ const SceneLayer: React.FC<{
     [0, 1, 1, 0],
     {extrapolateLeft: "clamp", extrapolateRight: "clamp"},
   );
-  const beatFrames = fps * 10;
-  const beatIndex = Math.floor(frame / beatFrames);
-  const beatProgress = (frame % beatFrames) / beatFrames;
-  const zoomIn = (scene.zoomDirection === "in") !== (beatIndex % 2 === 1);
+  const beatProgress = Math.min(frame / Math.max(scene.durationInFrames - 1, 1), 1);
+  const zoomIn = scene.zoomDirection === "in";
+  const zoomRange = 0.08 * Math.min(scene.durationInFrames, fps * 12) / (fps * 12);
   const zoom = zoomIn
-    ? 1 + beatProgress * 0.08
-    : 1.08 - beatProgress * 0.08;
+    ? 1 + beatProgress * zoomRange
+    : 1 + (1 - beatProgress) * zoomRange;
   const drift = (beatProgress - 0.5) * 48 * (zoomIn ? 1 : -1);
 
   return (
@@ -117,6 +117,9 @@ const SceneLayer: React.FC<{
           }}
         />
       ) : null}
+      {!scene.assetPath && (scene.sceneType === "broll" || scene.sceneType === "callout") ? (
+        <AmbientBackdrop frame={frame} />
+      ) : null}
       <AbsoluteFill style={{background: "radial-gradient(ellipse at center, transparent 38%, #020509c9 100%)"}} />
       {scene.sceneType === "hook" ? (
         <HookCard scene={scene} selectedTitle={selectedTitle} frame={frame} fps={fps} />
@@ -145,25 +148,23 @@ const HookCard: React.FC<{
 }> = ({scene, selectedTitle, frame, fps}) => {
   const enter = spring({frame, fps, config: {damping: 22, stiffness: 90}});
   const x = interpolate(enter, [0, 1], [-80, 0]);
-  const glowX = interpolate(frame, [0, 300], [-120, 120], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "extend",
-  });
   const activeStage = Math.floor(frame / (fps * 2.6)) % 3;
   const stages = ["CONTEXT", "DECISION", "IMPACT"];
   return (
-    <AbsoluteFill style={{justifyContent: "center", padding: "120px 150px"}}>
-      <AbsoluteFill style={{
-        opacity: 0.32,
-        backgroundImage:
-          "linear-gradient(#c0d0e00b 1px, transparent 1px), linear-gradient(90deg, #c0d0e00b 1px, transparent 1px)",
-        backgroundSize: "68px 68px",
-        transform: `translateX(${glowX}px)`,
-      }} />
-      <AbsoluteFill style={{
-        background: "radial-gradient(ellipse at 70% 42%, #62bf8655 0%, transparent 42%)",
-      }} />
-      <div style={{position: "relative", maxWidth: 1450, transform: `translateX(${x}px)`, opacity: enter}}>
+    <AbsoluteFill style={{
+      justifyContent: "center",
+      alignItems: scene.layout === "left" ? "flex-start" : scene.layout === "right" ? "flex-end" : "center",
+      padding: "120px 150px",
+      textAlign: scene.layout === "right" ? "right" : scene.layout === "center" ? "center" : "left",
+    }}>
+      <AmbientBackdrop frame={frame} />
+      <div style={{
+        position: "relative",
+        width: 1450,
+        maxWidth: "100%",
+        transform: `translateX(${x}px)`,
+        opacity: enter,
+      }}>
         <div style={eyebrowStyle}>A TECHNOLOGY CASE STUDY</div>
         <div style={{...titleStyle, fontSize: 66, marginTop: 26, overflowWrap: "anywhere"}}>
           {selectedTitle}
@@ -174,7 +175,12 @@ const HookCard: React.FC<{
         {scene.keyTakeaway ? (
           <div style={{...takeawayStyle, marginTop: 16}}>{scene.keyTakeaway}</div>
         ) : null}
-        <div style={{display: "flex", gap: 18, marginTop: 48}}>
+        <div style={{
+          display: "flex",
+          justifyContent: scene.layout === "right" ? "flex-end" : scene.layout === "center" ? "center" : "flex-start",
+          gap: 18,
+          marginTop: 48,
+        }}>
           {stages.map((stage, index) => {
             const active = index === activeStage;
             return (
@@ -210,6 +216,27 @@ const HookCard: React.FC<{
   );
 };
 
+const AmbientBackdrop: React.FC<{frame: number}> = ({frame}) => {
+  const gridX = (frame * 0.18) % 68;
+  const gridY = (frame * 0.1) % 68;
+  const glowX = 52 + Math.sin(frame / 90) * 9;
+  const glowY = 44 + Math.cos(frame / 115) * 8;
+  return (
+    <>
+      <AbsoluteFill style={{
+        opacity: 0.42,
+        backgroundImage:
+          "linear-gradient(#c0d0e020 1px, transparent 1px), linear-gradient(90deg, #c0d0e020 1px, transparent 1px)",
+        backgroundSize: "68px 68px",
+        transform: `translate(${gridX}px, ${gridY}px)`,
+      }} />
+      <AbsoluteFill style={{
+        background: `radial-gradient(ellipse at ${glowX}% ${glowY}%, #62bf8644 0%, transparent 43%)`,
+      }} />
+    </>
+  );
+};
+
 const BrollLabel: React.FC<{scene: TimedScene; layout: TimedScene["layout"]}> = ({
   scene,
   layout,
@@ -219,7 +246,10 @@ const BrollLabel: React.FC<{scene: TimedScene; layout: TimedScene["layout"]}> = 
     alignItems: layout === "left" ? "flex-start" : layout === "right" ? "flex-end" : "center",
     padding: "0 150px 150px",
   }}>
-    <div style={{maxWidth: 1050, textAlign: layout === "center" ? "center" : "left"}}>
+    <div style={{
+      maxWidth: 1050,
+      textAlign: layout === "center" ? "center" : layout === "right" ? "right" : "left",
+    }}>
       <div style={eyebrowStyle}>FIELD NOTE · {String(scene.sceneId).padStart(2, "0")}</div>
       {scene.onScreenText ? (
         <div style={{...headlineStyle, fontSize: 64, marginTop: 14}}>{scene.onScreenText}</div>
@@ -238,16 +268,21 @@ const CalloutCard: React.FC<{scene: TimedScene; frame: number; fps: number}> = (
 }) => {
   const scale = spring({frame, fps, config: {damping: 18, stiffness: 100}});
   return (
-    <AbsoluteFill style={{justifyContent: "center", alignItems: "center", padding: 140}}>
+    <AbsoluteFill style={{
+      justifyContent: "center",
+      alignItems: scene.layout === "left" ? "flex-start" : scene.layout === "right" ? "flex-end" : "center",
+      padding: 140,
+    }}>
       <div style={{
         width: 1420,
+        maxWidth: "100%",
         padding: "75px 90px",
         border: "1px solid #c3dfca42",
         borderRadius: 28,
         background: "linear-gradient(135deg, #12201ddd, #101722e8)",
         boxShadow: "0 30px 100px #0008",
         transform: `scale(${interpolate(scale, [0, 1], [0.94, 1])})`,
-        textAlign: scene.layout === "center" ? "center" : "left",
+        textAlign: scene.layout === "center" ? "center" : scene.layout === "right" ? "right" : "left",
       }}>
         <div style={eyebrowStyle}>THE TAKEAWAY</div>
         {scene.onScreenText ? (
@@ -272,12 +307,19 @@ const ChartCard: React.FC<{
   const max = Math.max(...points.map((point) => point.value), 0);
   const min = Math.min(...points.map((point) => point.value), 0);
   const span = Math.max(max - min, 1);
-  const x0 = 180;
-  const xGap = 1420 / Math.max(points.length - 1, 1);
+  const plotLeft = 180;
+  const plotWidth = 1400;
+  const xGap = points.length > 1 ? plotWidth / (points.length - 1) : 0;
+  const barWidth = Math.min(84, (xGap || plotWidth) * 0.62);
+  const axisFontSize = points.length >= 10 ? 16 : 22;
+  const axisLabelMaxChars = Math.max(
+    9,
+    Math.floor((Math.min(xGap || plotWidth, 250) - 12) / (axisFontSize * 0.5)),
+  );
   const baseline = 710;
   const chartHeight = 390;
   const coords = points.map((point, index) => ({
-    x: x0 + index * xGap,
+    x: points.length === 1 ? 880 : plotLeft + index * xGap,
     y: baseline - ((point.value - min) / span) * chartHeight,
     value: point.value,
   }));
@@ -290,7 +332,7 @@ const ChartCard: React.FC<{
     return total + Math.hypot(point.x - previous.x, point.y - previous.y);
   }, 0);
   const revealFrames = Math.round(fps * 2.8);
-  const activePoint = Math.floor(frame / (fps * 2.5)) % points.length;
+  const activePoint = (Math.floor(frame / (fps * 2.5)) + (scene.beatIndex ?? 0)) % points.length;
   const drawProgress = interpolate(frame, [0, revealFrames], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -318,9 +360,9 @@ const ChartCard: React.FC<{
           return (
             <g key={index} opacity={active ? 1 : 0.78}>
               <rect
-                x={point.x - 42}
+                x={point.x - barWidth / 2}
                 y={baseline - barHeight}
-                width="84"
+                width={barWidth}
                 height={Math.max(1, barHeight)}
                 rx="12"
                 fill={active ? "#c8f5d4" : index % 2 ? "#79c99a" : "#b2edc3"}
@@ -334,8 +376,21 @@ const ChartCard: React.FC<{
               >
                 {formatValue(point.value, chart.unit)}
               </text>
-              <text x={point.x} y={baseline + 45} textAnchor="middle" style={axisStyle}>
-                {points[index].label}
+              <text
+                x={point.x}
+                y={baseline + 45}
+                textAnchor="middle"
+                style={{...axisStyle, fontSize: axisFontSize}}
+              >
+                {wrapAxisLabel(points[index].label, axisLabelMaxChars).map((line, lineIndex) => (
+                  <tspan
+                    key={`${index}-${lineIndex}`}
+                    x={point.x}
+                    dy={lineIndex === 0 ? 0 : axisFontSize + 2}
+                  >
+                    {line}
+                  </tspan>
+                ))}
               </text>
             </g>
           );
@@ -371,8 +426,21 @@ const ChartCard: React.FC<{
                   >
                     {formatValue(point.value, chart.unit)}
                   </text>
-                  <text x={point.x} y={baseline + 45} textAnchor="middle" style={axisStyle}>
-                    {points[index].label}
+                  <text
+                    x={point.x}
+                    y={baseline + 45}
+                    textAnchor="middle"
+                    style={{...axisStyle, fontSize: axisFontSize}}
+                  >
+                    {wrapAxisLabel(points[index].label, axisLabelMaxChars).map((line, lineIndex) => (
+                      <tspan
+                        key={`${index}-${lineIndex}`}
+                        x={point.x}
+                        dy={lineIndex === 0 ? 0 : axisFontSize + 2}
+                      >
+                        {line}
+                      </tspan>
+                    ))}
                   </text>
                 </g>
               );
@@ -384,8 +452,51 @@ const ChartCard: React.FC<{
   );
 };
 
-const formatValue = (value: number, unit?: string) =>
-  `${value.toLocaleString(undefined, {maximumFractionDigits: 1})}${unit === "%" || unit?.toLowerCase() === "percent" ? "%" : ""}`;
+const formatValue = (value: number, unit?: string) => {
+  const formatted = value.toLocaleString(undefined, {maximumFractionDigits: 1});
+  const normalizedUnit = unit?.trim() ?? "";
+  const lowerUnit = normalizedUnit.toLowerCase();
+  if (lowerUnit === "%" || lowerUnit === "percent") return `${formatted}%`;
+  if (/^\$[bmk]$/i.test(normalizedUnit)) {
+    return `$${formatted}${normalizedUnit.slice(1).toUpperCase()}`;
+  }
+  if (lowerUnit === "usd billions" || lowerUnit === "usd billion") {
+    return `$${formatted}B`;
+  }
+  if (normalizedUnit === "$") return `$${formatted}`;
+  if (/^[bmk]$/i.test(normalizedUnit)) {
+    return `${formatted}${normalizedUnit.toUpperCase()}`;
+  }
+  if (lowerUnit === "x") return `${formatted}x`;
+  return normalizedUnit ? `${formatted} ${normalizedUnit}` : formatted;
+};
+
+const wrapAxisLabel = (label: string, maxChars: number) => {
+  const words = label.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  for (const word of words) {
+    if (word.length > maxChars) {
+      if (lines.length < 2) {
+        lines.push(`${word.slice(0, maxChars - 1)}…`);
+      } else {
+        lines[1] = `${lines[1].slice(0, maxChars - 1).trimEnd()}…`;
+      }
+      break;
+    }
+    const currentLine = lines[lines.length - 1];
+    if (!currentLine || `${currentLine} ${word}`.length <= maxChars) {
+      if (currentLine) lines[lines.length - 1] = `${currentLine} ${word}`;
+      else lines.push(word);
+    } else if (lines.length < 2) {
+      lines.push(word);
+    } else {
+      const lastLine = lines[1];
+      lines[1] = `${lastLine.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+      break;
+    }
+  }
+  return lines;
+};
 
 const CaptionBar: React.FC<{captions: Caption[]}> = ({captions}) => {
   const frame = useCurrentFrame();
@@ -412,19 +523,20 @@ const CaptionBar: React.FC<{captions: Caption[]}> = ({captions}) => {
 
 export const DocumentaryVideo: React.FC<RenderManifest> = (props) => {
   const frame = useCurrentFrame();
+  const visualScenes = props.visualBeats ?? props.scenes;
   const activeNarration = props.scenes.some(
     (scene) => frame >= scene.audioStartFrame && frame < scene.audioStartFrame + scene.audioDurationInFrames,
   );
   return (
     <AbsoluteFill style={{backgroundColor: COLORS.background, color: COLORS.text, fontFamily: "Arial, Inter, sans-serif"}}>
-      {props.scenes.map((scene, index) => (
+      {visualScenes.map((scene) => (
         <Sequence
-          key={`visual-${scene.sceneId}`}
+          key={`visual-${scene.sceneId}-${scene.beatIndex ?? 0}`}
           from={scene.startFrame}
           durationInFrames={scene.durationInFrames}
           layout="none"
         >
-          <SceneLayer scene={scene} sceneIndex={index} selectedTitle={props.selectedTitle} />
+          <SceneLayer scene={scene} selectedTitle={props.selectedTitle} />
         </Sequence>
       ))}
       {props.scenes.map((scene) => (
@@ -476,8 +588,8 @@ const takeawayStyle: React.CSSProperties = {
 };
 const attributionStyle: React.CSSProperties = {
   position: "absolute",
-  right: 68,
-  bottom: 42,
+  top: 36,
+  right: 56,
   maxWidth: 700,
   padding: "10px 16px",
   border: "1px solid #ffffff20",

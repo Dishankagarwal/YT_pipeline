@@ -291,11 +291,18 @@ class ScriptGenerationTests(unittest.TestCase):
             client.models.generate_content.call_args_list[0].kwargs["contents"],
         )
         self.assertIn(
-            "one brief, natural single-source caveat",
+            "at most one brief, natural spoken caveat",
             client.models.generate_content.call_args_list[0].kwargs["contents"],
         )
+        packaging_prompt = client.models.generate_content.call_args_list[0].kwargs["contents"]
+        self.assertIn("first 35-40 words must cold-open", packaging_prompt)
+        self.assertIn("never begin with a neutral topic summary", packaging_prompt)
+        self.assertIn("structural departure", packaging_prompt)
+        self.assertIn("do not use the phrase 'single-source preprint'", packaging_prompt)
         body_prompt = client.models.generate_content.call_args_list[1].kwargs["contents"]
-        self.assertIn("do not repeat it", body_prompt.casefold())
+        self.assertIn("or repeat it near individual claims", body_prompt.casefold())
+        self.assertIn("first 15 seconds must open on concrete tension", body_prompt)
+        self.assertIn("do not repeat caveat wording across consecutive scenes", body_prompt)
         self.assertIn("2-4 plain search keywords", body_prompt)
         self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
 

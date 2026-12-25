@@ -188,6 +188,7 @@ class RenderWorkflowTests(unittest.TestCase):
         self.assertEqual(manifest["captions"][1]["startFrame"], 30)
         self.assertEqual(manifest["scenes"][1]["startFrame"], 48)
         self.assertEqual(manifest["scenes"][1]["audioStartFrame"], 60)
+        self.assertEqual(manifest["scenes"][1]["audioDurationInFrames"], 90)
         self.assertEqual(manifest["scenes"][0]["layout"], "left")
         self.assertEqual(manifest["scenes"][1]["layout"], "right")
         self.assertEqual(manifest["scenes"][0]["zoomDirection"], "in")
@@ -198,6 +199,8 @@ class RenderWorkflowTests(unittest.TestCase):
             manifest["scenes"][1]["chartSpec"]["points"][1]["value"],
             12,
         )
+        self.assertEqual(len(manifest["visualBeats"]), len(manifest["scenes"]))
+        self.assertEqual(manifest["visualBeats"][0]["beatIndex"], 0)
         self.assertTrue(
             (self.root / "remotion_assets" / "audio_001.mp3").is_file()
         )
@@ -205,6 +208,54 @@ class RenderWorkflowTests(unittest.TestCase):
         self.assertFalse(
             (self.root / "remotion_assets" / "visual_001.png").exists()
         )
+
+    def test_remotion_manifest_splits_long_scenes_into_visual_beats(self) -> None:
+        audio = self.root / "long_scene.mp3"
+        captions = self.root / "captions.srt"
+        audio.write_bytes(b"mp3-long")
+        captions.write_text("", encoding="utf-8")
+        script = SimpleNamespace(
+            selected_title="Long scene",
+            scenes=[
+                SimpleNamespace(
+                    scene_id=1,
+                    visual_type="callout_card",
+                    visual_brief="A long scene.",
+                    on_screen_text="A changing visual beat",
+                    key_takeaway="The same audio plays only once.",
+                    chart_spec=None,
+                    source_urls=[],
+                )
+            ],
+        )
+        manifest = build_remotion_manifest(
+            script=script,
+            audio_tracks=[SceneAudio(1, audio, "long narration", 14, "mock")],
+            durations={1: 27.0},
+            visuals={1: SceneVisual(1, None, False)},
+            captions_path=captions,
+            public_dir=self.root / "remotion_assets",
+        )
+
+        beats = manifest["visualBeats"]
+        self.assertEqual([beat["startFrame"] for beat in beats], [0, 348, 708])
+        self.assertEqual(
+            [beat["durationInFrames"] for beat in beats],
+            [360, 360, 102],
+        )
+        self.assertTrue(
+            all(beat["durationInFrames"] <= 30 * 13 for beat in beats)
+        )
+        self.assertEqual(
+            [beat["layout"] for beat in beats],
+            ["left", "right", "center"],
+        )
+        self.assertEqual(
+            [beat["zoomDirection"] for beat in beats],
+            ["in", "out", "in"],
+        )
+        self.assertEqual(len(manifest["scenes"]), 1)
+        self.assertEqual(manifest["scenes"][0]["audioDurationInFrames"], 810)
 
     def test_remotion_legacy_scene_omits_prompts_narration_and_fallback_card(self) -> None:
         audio = self.root / "scene_1.mp3"
@@ -340,11 +391,12 @@ class RenderWorkflowTests(unittest.TestCase):
         self.assertIn("--props", command)
         self.assertIn("--public-dir", command)
 
-    def test_long_scenes_alternate_zoom_motion_every_ten_seconds(self) -> None:
+    def test_long_scenes_alternate_zoom_motion_every_twelve_seconds(self) -> None:
         zoompan = _zoompan_filter()
-        self.assertIn("floor(on/300)", zoompan)
-        self.assertIn("min(1+mod(on,300)*0.00027,1.08)", zoompan)
-        self.assertIn("max(1.08-mod(on,300)*0.00027,1.0)", zoompan)
+        self.assertIn("floor(on/360)", zoompan)
+        self.assertIn("min(1+mod(on,360)*0.000277778,1.1)", zoompan)
+        self.assertIn("max(1.1-mod(on,360)*0.000277778,1.0)", zoompan)
+        self.assertIn("0.22,0.78", zoompan)
         self.assertIn("0.3,0.7", zoompan)
 
     def test_render_uses_alternating_zoompan_for_stills(self) -> None:
@@ -372,8 +424,8 @@ class RenderWorkflowTests(unittest.TestCase):
         filter_graph = run_mock.call_args.args[0][
             run_mock.call_args.args[0].index("-filter_complex") + 1
         ]
-        self.assertIn("floor(on/300)", filter_graph)
-        self.assertIn("max(1.08-mod(on,300)*0.00027,1.0)", filter_graph)
+        self.assertIn("floor(on/360)", filter_graph)
+        self.assertIn("max(1.1-mod(on,360)*0.000277778,1.0)", filter_graph)
         self.assertTrue(output.is_file())
 
     def _mock_build_parts(self):

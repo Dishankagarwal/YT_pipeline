@@ -99,11 +99,32 @@ class IngestTests(unittest.TestCase):
             {"User-Agent": USER_AGENT},
         )
 
-    def test_config_uses_current_arxiv_rss_endpoint(self) -> None:
+    def test_config_uses_case_study_feeds_and_supported_gemini_models(self) -> None:
         config_path = Path(__file__).parents[1] / "config" / "niche_config.yaml"
         config = load_config(config_path)
-        arxiv = next(feed for feed in config["feeds"] if feed["name"] == "arXiv AI")
-        self.assertEqual(arxiv["url"], "https://rss.arxiv.org/rss/cs.AI")
+        feed_names = {feed["name"] for feed in config["feeds"]}
+        self.assertNotIn("arXiv AI", feed_names)
+        self.assertEqual(
+            feed_names,
+            {
+                "SEC EDGAR 10-K filings",
+                "Hacker News top stories",
+                "Ars Technica Technology",
+                "TechCrunch",
+            },
+        )
+        self.assertEqual(len(config["benchmark_channels"]), 6)
+        supported_text_models = {
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+        }
+        for task in ("scoring", "research", "script"):
+            model_chain = config["models"][task]
+            self.assertTrue(model_chain)
+            self.assertEqual(len(model_chain), len(set(model_chain)))
+            self.assertTrue(set(model_chain).issubset(supported_text_models))
 
     @patch("yt_tier1_engine.ingest._get_json")
     def test_hacker_news_feed_reads_top_story_candidates(self, get_json) -> None:

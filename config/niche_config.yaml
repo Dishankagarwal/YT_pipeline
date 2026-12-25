@@ -34,10 +34,6 @@ feeds:
     type: sec_edgar
     content_horizon: evergreen
     url: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=10-K&output=atom"
-  - name: "arXiv AI"
-    type: rss
-    content_horizon: evergreen
-    url: "https://rss.arxiv.org/rss/cs.AI"
   - name: "Hacker News top stories"
     type: hn
     content_horizon: trending
