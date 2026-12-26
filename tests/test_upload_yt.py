@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from yt_tier1_engine.db import (
     approve_rendered_video,
@@ -14,8 +14,72 @@ from yt_tier1_engine.db import (
     record_uploaded_video,
     transition_video,
 )
-from yt_tier1_engine.upload_yt import build_upload_plan, upload_video
+from yt_tier1_engine.upload_yt import _credentials, build_upload_plan, upload_video
 from yt_tier1_engine.cli import main
+
+
+class YouTubeConnectionTests(unittest.TestCase):
+    def test_connect_only_reads_owned_channels(self):
+        service = Mock()
+        channels = service.channels.return_value
+        channels.list.return_value.execute.return_value = {
+            "items": [{"snippet": {"title": "Test channel"}, "id": "UC123"}]
+        }
+        modules = {
+            "googleapiclient.discovery": SimpleNamespace(build=lambda *a, **kw: service),
+            "googleapiclient.errors": SimpleNamespace(HttpError=Exception),
+        }
+        with (
+            patch.dict("sys.modules", modules),
+            patch("yt_tier1_engine.upload_yt.youtube_credentials") as authorize,
+            patch("yt_tier1_engine.cli.initialize_database") as initialize,
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(main(["youtube-connect"]), 0)
+        authorize.assert_called_once_with(analytics=True)
+        channels.list.assert_called_once_with(part="snippet", mine=True)
+        service.videos.assert_not_called()
+        initialize.assert_not_called()
+        self.assertIn("Test channel (UC123)", output.call_args.args[0])
+
+    def test_oauth_grants_and_partial_consent(self):
+        flow = Mock()
+        login = flow.from_client_config.return_value.run_local_server
+        login.return_value.to_json.return_value = "saved"
+        cached = Mock()
+        cached.from_authorized_user_file.return_value.has_scopes.return_value = False
+        cached.from_authorized_user_file.return_value.scopes = []
+        modules = {
+            "google.auth.transport.requests": SimpleNamespace(Request=Mock()),
+            "google.oauth2.credentials": SimpleNamespace(Credentials=cached),
+            "google_auth_oauthlib.flow": SimpleNamespace(InstalledAppFlow=flow),
+        }
+        prefix = "https://www.googleapis.com/auth/"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("sys.modules", modules):
+            client = Path(folder) / "client.json"
+            token = Path(folder) / "token.json"
+            client.write_text(json.dumps({"installed": {
+                "client_id": "test", "client_secret": "test",
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }}))
+            for options, scopes in [
+                ({"analytics": True}, ["yt-analytics.readonly", "youtube.readonly"]),
+                ({"captions": True}, ["youtube.force-ssl"]),
+                ({}, ["youtube.upload"]),
+            ]:
+                expected = {prefix + scope for scope in scopes}
+                login.return_value.granted_scopes = expected
+                _credentials(client, token, **options)
+                self.assertEqual(set(flow.from_client_config.call_args.args[1]), expected)
+                self.assertEqual(token.read_text(), "saved")
+            login.return_value.granted_scopes = [prefix + "youtube.readonly"]
+            login.return_value.to_json.return_value = "partial"
+            with self.assertRaisesRegex(RuntimeError, "permissions"):
+                _credentials(client, token, analytics=True)
+            self.assertEqual(token.read_text(), "saved")
+            with self.assertRaisesRegex(RuntimeError, "separate"):
+                _credentials(client, client)
 
 
 class GateTwoTests(unittest.TestCase):
@@ -125,10 +189,11 @@ class GateTwoTests(unittest.TestCase):
         service = SimpleNamespace(videos=lambda: Videos(), thumbnails=lambda: Thumbnails(), captions=lambda: Captions())
         fake_google = SimpleNamespace(build=lambda *args, **kwargs: service)
         fake_http = SimpleNamespace(MediaFileUpload=lambda *args, **kwargs: (args, kwargs))
-        with patch("yt_tier1_engine.upload_yt._credentials", return_value=object()), \
+        with patch("yt_tier1_engine.upload_yt._credentials", return_value=object()) as authorize, \
              patch.dict("sys.modules", {"googleapiclient.discovery": fake_google, "googleapiclient.http": fake_http}):
             url = upload_video(self.db, self.video_id, output_dir=self.root, privacy="unlisted")
         self.assertEqual(url, "https://www.youtube.com/watch?v=abc123")
+        self.assertTrue(authorize.call_args.kwargs["captions"])
         self.assertEqual(inserted["body"]["status"]["privacyStatus"], "unlisted")
         self.assertTrue(inserted["body"]["status"]["containsSyntheticMedia"])
         self.assertIn("thumbnail", inserted)

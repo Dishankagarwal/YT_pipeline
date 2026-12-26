@@ -8,12 +8,13 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
@@ -37,6 +38,7 @@ from yt_tier1_engine.ingest import IngestResult, ingest_topics
 from yt_tier1_engine.research import research_video
 from yt_tier1_engine.script_gen import generate_script
 from yt_tier1_engine.upload_yt import youtube_credential_paths
+from yt_tier1_engine.usage import set_daily_limit, usage_summary
 from yt_tier1_engine.validation import validate_topic
 
 LOGGER = logging.getLogger(__name__)
@@ -254,6 +256,8 @@ def _system_health(state: DashboardState) -> dict[str, Any]:
     backups = state.database_path.parent / "backups"
     latest = max(backups.glob("pipeline-*.sqlite3"), default=None)
     return {
+        "gemini": usage_summary(state.database_path),
+        "daily_backup": _nonempty(_daily_backup_path(state.database_path)),
         "tools": tools,
         "oauth": {"Desktop client": _nonempty(client), "Saved token": _nonempty(token)},
         "keys": {key: bool(os.getenv(key, "").strip()) for key in (
@@ -264,13 +268,19 @@ def _system_health(state: DashboardState) -> dict[str, Any]:
     }
 
 
-def _backup_database(database: Path) -> None:
+def _daily_backup_path(database: Path) -> Path:
+    return database.parent / "backups" / f"daily-{database.name}-{date.today().isoformat()}.sqlite3"
+
+
+def _backup_database(database: Path, *, daily: bool = False) -> None:
     directory = database.parent / "backups"
     directory.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-    target = directory / f"pipeline-{stamp}.sqlite3"
-    temporary = target.with_suffix(".partial")
-    temporary.touch(exist_ok=False)
+    target = _daily_backup_path(database) if daily else directory / f"pipeline-{stamp}.sqlite3"
+    if daily and _nonempty(target):
+        return
+    with tempfile.NamedTemporaryFile(dir=directory, suffix=".partial", delete=False) as file:
+        temporary = Path(file.name)
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
              closing(sqlite3.connect(temporary)) as copy:
@@ -280,6 +290,15 @@ def _backup_database(database: Path) -> None:
         temporary.rename(target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _backup_loop(database: Path, stop: threading.Event) -> None:
+    while not stop.is_set():
+        try:
+            _backup_database(database, daily=True)
+        except (OSError, sqlite3.Error):
+            LOGGER.exception("Daily SQLite backup failed. Retrying in one hour.")
+        stop.wait(3600)
 
 
 def _overview(state: DashboardState) -> dict[str, Any]:
@@ -619,6 +638,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         try:
             payload = self._read_json()
+            if path == "/api/settings/gemini":
+                if "daily_limit" not in payload:
+                    raise ValueError("Missing daily limit.")
+                set_daily_limit(self.state.database_path, payload["daily_limit"])
+                self._send_json(200, usage_summary(self.state.database_path))
+                return
             if path == "/api/actions/backup":
                 try:
                     _backup_database(self.state.database_path)
@@ -799,11 +824,16 @@ def serve_dashboard(
     )
     handler = partial(DashboardHandler, state=state)
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    stop = threading.Event()
+    backups = threading.Thread(target=_backup_loop, args=(state.database_path, stop), daemon=True)
+    backups.start()
     print(f"Dashboard running locally at http://127.0.0.1:{port} (Ctrl+C to stop)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nDashboard stopped.")
     finally:
+        stop.set()
+        backups.join(timeout=5)
         server.server_close()
         state.jobs.close()

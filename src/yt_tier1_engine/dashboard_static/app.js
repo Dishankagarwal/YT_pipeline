@@ -733,6 +733,60 @@ function storageSize(bytes) {
   return (bytes / 1024 ** power).toFixed(1) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][power];
 }
 
+const limitForm = $("#usage-form");
+const limitInput = $("#daily-limit");
+const limitSave = limitForm.querySelector("button");
+
+function renderUsage({today, month, day, daily_limit, breakdown}) {
+  $("#usage-date").textContent = day;
+  const cap = daily_limit === null ? "No cap" : daily_limit.toLocaleString();
+  const estimate = today.priced === today.requests && today.estimated_inr !== null
+    ? "₹" + today.estimated_inr.toFixed(4) : "Unavailable";
+  healthRows("#usage-today", {
+    "Today's requests": today.requests.toLocaleString() + " / " + cap,
+    "Reported tokens": today.measured ? today.tokens.toLocaleString() : "—",
+    "Failures · Retries · Switches": [today.failed, today.retries, today.fallbacks].join(" · "),
+    "Estimated token cost": estimate,
+    "Month to date": month.requests.toLocaleString() + " calls · " + month.tokens.toLocaleString() + " tokens",
+  });
+  const details = $("#usage-details");
+  details.replaceChildren();
+  for (const entry of breakdown) {
+    const row = node("div", "health-row");
+    const title = entry.video_id ? "Video #" + entry.video_id : "Discovery";
+    row.append(node("span", "", [title, entry.task, entry.model].join(" · ")),
+      node("strong", "", entry.requests + (entry.requests === 1 ? " call" : " calls")));
+    details.append(row);
+  }
+  if (!breakdown.length) details.append(node("p", "", "No calls recorded today."));
+  details.append(node("p", "", "Token counts reported for " + today.measured + " of " + today.requests +
+    " calls. " + today.pending + " pending or interrupted. Cost estimates require local model rates and exclude search fees."));
+  limitInput.value = daily_limit ?? "";
+  limitInput.disabled = limitSave.disabled = false;
+}
+
+limitForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = $("#limit-message");
+  const value = limitInput.value === "" ? null : limitInput.valueAsNumber;
+  if (value !== null && !Number.isSafeInteger(value)) {
+    message.textContent = "Enter a smaller whole number.";
+    return;
+  }
+  limitInput.disabled = limitSave.disabled = true;
+  try {
+    const usage = await request("/api/settings/gemini", {
+      method: "POST", body: JSON.stringify({daily_limit: value}),
+    });
+    renderUsage(usage);
+    message.textContent = "Saved for dashboard and command line.";
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    limitInput.disabled = limitSave.disabled = false;
+  }
+});
+
 async function checkHealth(backup = false) {
   const status = $("#health-status");
   const run = $("#health-run");
@@ -746,7 +800,12 @@ async function checkHealth(backup = false) {
       await request("/api/actions/backup", {method: "POST", body: "{}"});
       saved = true;
     }
-    const {tools, oauth, keys, storage, latest_backup} = await request("/api/health");
+    const {tools, oauth, keys, storage, latest_backup, daily_backup, gemini} = await request("/api/health");
+    renderUsage(gemini);
+    $("#limit-message").textContent = "";
+    $("#daily-backup").textContent = daily_backup
+      ? "Today's automatic backup is available."
+      : "No automatic copy yet today. The dashboard checks at startup and hourly.";
     const libraries = tools["YouTube libraries"];
     delete tools["YouTube libraries"];
     healthRows("#health-youtube", {"Python libraries": libraries, ...oauth}, ["Missing", "Found"]);
@@ -757,10 +816,10 @@ async function checkHealth(backup = false) {
     ));
     $("#health-next").textContent = !libraries
       ? 'In the project environment, run python -m pip install -e ".[youtube]"'
-      : !oauth["Desktop client"] ? "Set YOUTUBE_CLIENT_SECRETS_PATH to your desktop OAuth client JSON."
-      : !oauth["Saved token"] ? "Google sign-in runs on first live use. Dry runs stay offline."
-      : "Local files found. Google access has not been verified.";
-    $("#health-latest").textContent = latest_backup ? "Latest · backups/" + latest_backup : "No dashboard backup yet.";
+      : !oauth["Desktop client"] ? "Save the Google Desktop app client JSON as data/youtube_client_secrets.json or set YOUTUBE_CLIENT_SECRETS_PATH."
+      : !oauth["Saved token"] ? "Sign in without uploading. In the project environment run python -m yt_tier1_engine youtube-connect"
+      : "Files found. Verify the channel with python -m yt_tier1_engine youtube-connect";
+    $("#health-latest").textContent = latest_backup ? "Latest manual · backups/" + latest_backup : "No manual backup yet.";
     status.textContent = (saved ? "Backup verified · " : "Checked · ") + new Date().toLocaleTimeString();
   } catch (error) {
     status.textContent = (saved ? "Backup verified. Refresh failed. " : "") + error.message;

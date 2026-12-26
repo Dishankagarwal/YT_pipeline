@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from google import genai
 from google.genai import types
 
+from yt_tier1_engine.usage import track_request
+
 MAX_RATE_LIMIT_RETRIES = 3
 MAX_UNAVAILABLE_RETRIES = 1
+
+
+def gemini_client(api_key: str) -> genai.Client:
+    # Only this module should retry, so each attempt gets a quota reservation.
+    return genai.Client(api_key=api_key, http_options={"retry_options": {"attempts": 1}})
 
 
 def configured_model_chain(value: Any, *, task: str) -> tuple[str, ...]:
@@ -44,16 +52,21 @@ def generate_content_with_fallback(
     contents: str,
     config: types.GenerateContentConfig,
     task: str,
+    database_path: str | Path | None = None,
+    video_id: int | None = None,
 ) -> tuple[Any, str]:
     logger = logging.getLogger(__name__)
     for model_index, model in enumerate(model_chain):
         for retry_index in range(MAX_RATE_LIMIT_RETRIES + 1):
             try:
-                response = client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=config,
-                )
+                with track_request(
+                    database_path, model=model, task=task, video_id=video_id,
+                    retry=retry_index > 0, fallback=model_index > 0 and retry_index == 0,
+                ) as result:
+                    response = client.models.generate_content(
+                        model=model, contents=contents, config=config,
+                    )
+                    result["response"] = response
                 return response, model
             except genai.errors.APIError as error:
                 quota_error = error.code == 429 or error.status == "RESOURCE_EXHAUSTED"
@@ -86,6 +99,5 @@ def generate_content_with_fallback(
                         next_model,
                     )
                     break
-                raise
                 raise
     raise RuntimeError(f"No Gemini model was available for {task}.")

@@ -104,6 +104,7 @@ def _build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--synthetic-disclosure", choices=("yes", "no"), default="no")
     approve.add_argument("--output-dir", type=Path, default=Path("data/runs"))
 
+    commands.add_parser("youtube-connect", help="Authorize read-only analytics and check your YouTube channel")
     upload = commands.add_parser("upload", help="Upload a QA-approved video to YouTube")
     upload.add_argument("--video-id", type=int, required=True)
     upload.add_argument("--privacy", choices=("private", "unlisted"), default="private")
@@ -124,6 +125,11 @@ def main(argv: list[str] | None = None) -> int:
     _load_environment()
     args = _build_parser().parse_args(argv)
     try:
+        if args.command == "youtube-connect":
+            from yt_tier1_engine.upload_yt import connect_youtube
+
+            print(f"Authorized YouTube channel: {connect_youtube()}")
+            return 0
         initialize_database(args.database)
 
         if args.command == "analytics":

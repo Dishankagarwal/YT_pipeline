@@ -30,6 +30,7 @@ from yt_tier1_engine.db import (
 from yt_tier1_engine.gemini_schema import gemini_json_schema
 from yt_tier1_engine.gemini_models import (
     configured_model_chain,
+    gemini_client,
     generate_content_with_fallback,
 )
 
@@ -395,6 +396,7 @@ def score_candidates(
     *,
     api_key: str,
     model: str | list[str],
+    database_path: str | Path | None = None,
 ) -> list[ScoredCandidate]:
     if not candidates:
         return []
@@ -420,7 +422,7 @@ def score_candidates(
     )
     client = None
     try:
-        client = genai.Client(api_key=api_key)
+        client = gemini_client(api_key)
         response, _used_model = generate_content_with_fallback(
             client,
             model_chain=configured_model_chain(model, task="scoring"),
@@ -431,6 +433,7 @@ def score_candidates(
                 temperature=0.1,
             ),
             task="topic scoring",
+            database_path=database_path,
         )
         if not response.text:
             raise ValueError("Gemini returned an empty topic-scoring response.")
@@ -564,6 +567,7 @@ def ingest_topics(
         candidates_to_score,
         api_key=gemini_api_key,
         model=config["models"]["scoring"],
+        database_path=database_path,
     )
     evergreen_count, trending_count = active_horizon_counts(database_path)
     ingestion_config = config["ingestion"]

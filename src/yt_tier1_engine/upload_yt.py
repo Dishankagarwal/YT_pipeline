@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -105,7 +106,11 @@ def build_upload_plan(
     )
 
 
-def _credentials(client_path: Path, token_path: Path, *, analytics: bool = False) -> Any:
+def _credentials(
+    client_path: Path, token_path: Path, *, analytics: bool = False, captions: bool = False
+) -> Any:
+    if client_path.resolve() == token_path.resolve():
+        raise RuntimeError("Use separate files for the YouTube OAuth client and saved token.")
     try:
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
@@ -113,12 +118,19 @@ def _credentials(client_path: Path, token_path: Path, *, analytics: bool = False
     except ImportError as error:
         raise RuntimeError("Install YouTube support with: pip install .[youtube]") from error
     prefix = "https://www.googleapis.com/auth/"
-    scopes = ([prefix + "yt-analytics.readonly", prefix + "youtube.readonly"]
-              if analytics else [prefix + "youtube.upload"])
+    if analytics:
+        scopes = [prefix + "yt-analytics.readonly", prefix + "youtube.readonly"]
+    else:
+        scopes = [prefix + ("youtube.force-ssl" if captions else "youtube.upload")]
     credentials = None
     if token_path.is_file():
         # Read the actual cached grant before asking for any additional access.
-        credentials = Credentials.from_authorized_user_file(str(token_path))
+        try:
+            credentials = Credentials.from_authorized_user_file(str(token_path))
+        except (ValueError, TypeError, AttributeError) as error:
+            raise RuntimeError("Invalid YouTube token file. Check YOUTUBE_TOKEN_PATH.") from error
+        if not analytics and credentials.has_scopes([prefix + "youtube.force-ssl"]):
+            scopes = [prefix + "youtube.force-ssl"]
         if not credentials.has_scopes(scopes):
             scopes = sorted(set(scopes).union(credentials.scopes or []))
             credentials = None
@@ -127,12 +139,35 @@ def _credentials(client_path: Path, token_path: Path, *, analytics: bool = False
     if not credentials or not credentials.valid:
         if not client_path.is_file():
             raise FileNotFoundError(f"YouTube OAuth client secrets not found: {client_path}")
-        flow = InstalledAppFlow.from_client_secrets_file(str(client_path), scopes)
-        credentials = flow.run_local_server(port=0)
-        if credentials.granted_scopes and not set(scopes).issubset(credentials.granted_scopes):
+        try:
+            config = json.loads(client_path.read_text(encoding="utf-8"))
+            installed = config["installed"]
+            if not installed["client_id"] or not installed["client_secret"]:
+                raise ValueError
+            if installed["auth_uri"] != "https://accounts.google.com/o/oauth2/auth" or (
+                installed["token_uri"] != "https://oauth2.googleapis.com/token"
+            ):
+                raise ValueError
+            flow = InstalledAppFlow.from_client_config(config, scopes)
+        except (KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("Download a Desktop app OAuth client JSON from Google Cloud.") from error
+        try:
+            credentials = flow.run_local_server(
+                port=0, timeout_seconds=300,
+                authorization_prompt_message="Complete YouTube sign-in in your browser.",
+            )
+        except Exception as error:
+            raise RuntimeError("YouTube sign-in failed or timed out. Check Google consent and try again.") from error
+        if credentials.granted_scopes is not None and not set(scopes).issubset(credentials.granted_scopes):
             raise RuntimeError("YouTube authorization did not grant all requested permissions.")
     token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(credentials.to_json(), encoding="utf-8")
+    with tempfile.NamedTemporaryFile(dir=token_path.parent, delete=False) as temp:
+        temporary = Path(temp.name)
+    try:
+        temporary.write_text(credentials.to_json(), encoding="utf-8")
+        temporary.replace(token_path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return credentials
 
 
@@ -142,9 +177,28 @@ def youtube_credential_paths() -> tuple[Path, Path]:
     return client_path, token_path
 
 
-def youtube_credentials(*, analytics: bool = False) -> Any:
+def youtube_credentials(*, analytics: bool = False, captions: bool = False) -> Any:
     client_path, token_path = youtube_credential_paths()
-    return _credentials(client_path, token_path, analytics=analytics)
+    return _credentials(client_path, token_path, analytics=analytics, captions=captions)
+
+
+def connect_youtube() -> str:
+    """Confirm channel identity without uploading or changing video state."""
+    credentials = youtube_credentials(analytics=True)
+    from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
+
+    try:
+        service = build("youtube", "v3", credentials=credentials)
+        response = service.channels().list(part="snippet", mine=True).execute()
+    except HttpError as error:
+        raise RuntimeError(
+            f"YouTube channel check failed (HTTP {error.resp.status}). Check Data API v3 and account access."
+        ) from error
+    channels = response.get("items", [])
+    if not channels:
+        raise RuntimeError("No YouTube channel found for the authorized account.")
+    return "\n".join(f"{item['snippet']['title']} ({item['id']})" for item in channels)
 
 
 def upload_video(
@@ -158,7 +212,7 @@ def upload_video(
     plan = build_upload_plan(database_path, video_id, output_dir=output_dir, privacy=privacy)
     if dry_run:
         return plan
-    credentials = youtube_credentials()
+    credentials = youtube_credentials(captions=plan.captions_path is not None)
     try:
         from googleapiclient.discovery import build
         from googleapiclient.http import MediaFileUpload

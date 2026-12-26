@@ -76,6 +76,27 @@
         <span id="health-status" role="status"></span>
       </div>
       <div class="health-grid">
+        <section class="usage-panel">
+          <h3>Gemini usage <span id="usage-date"></span></h3>
+          <div class="usage-summary">
+            <div id="usage-today"></div>
+            <div>
+              <form id="usage-form">
+                <label for="daily-limit">Daily request limit</label>
+                <div class="limit-controls">
+                  <input id="daily-limit" class="input" type="number" min="0" step="1" placeholder="Unlimited" disabled>
+                  <button class="button button-quiet" type="submit" disabled>Save limit</button>
+                </div>
+              </form>
+              <p id="limit-message" role="status"></p>
+              <p>Blank allows unlimited requests. Zero pauses Gemini. Retries count toward the limit, which resets at local midnight.</p>
+            </div>
+          </div>
+          <details class="usage-breakdown">
+            <summary>Today's requests by video, task and model</summary>
+            <div id="usage-details"></div>
+          </details>
+        </section>
         <section><h3>YouTube publishing</h3><div id="health-youtube"></div>
           <p id="health-next"></p>
         </section>
@@ -85,6 +106,7 @@
         <section><h3>Local tools</h3><div id="health-tools"></div></section>
         <section><h3>Storage &amp; backups</h3><div id="health-storage"></div>
           <p>SQLite only, including scripts and approvals. Media and .env are excluded.</p>
+          <p id="daily-backup"></p>
           <button id="health-backup" class="button button-quiet" type="button">Back up database</button>
           <p id="health-latest" role="status"></p>
         </section>

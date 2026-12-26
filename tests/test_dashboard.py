@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
-from yt_tier1_engine.dashboard import DashboardHandler, DashboardState, JobManager
+from yt_tier1_engine.dashboard import DashboardHandler, DashboardState, JobManager, _backup_database
 from yt_tier1_engine.db import (
     create_topic_video,
     get_dashboard_video,
@@ -107,6 +107,35 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(data["oauth"], {"Desktop client": True, "Saved token": False})
         self.assertEqual(data["storage"]["Run files"], 3)
         self.assertIsNone(data["latest_backup"])
+
+    def test_local_limit_controls_and_usage(self):
+        endpoint = "/api/settings/gemini"
+        payload = {"daily_limit": 0}
+        self.assertEqual(self._request(endpoint, method="POST", payload=payload, local_origin=False)[0], 403)
+        for invalid in ({}, {"daily_limit": -1}, {"daily_limit": True}, {"daily_limit": 1.25}):
+            self.assertEqual(self._request(endpoint, method="POST", payload=invalid)[0], 400)
+        for limit in (0, 10, None):
+            status, usage, _ = self._request(endpoint, method="POST", payload={"daily_limit": limit})
+            self.assertEqual(status, 200)
+            self.assertEqual(usage["daily_limit"], limit)
+            self.assertEqual(usage["today"]["requests"], 0)
+            self.assertEqual(self._request("/api/health")[1]["gemini"], usage)
+
+    def test_daily_backup_is_once_per_day_and_keeps_manual_snapshot(self):
+        _backup_database(self.database_path)
+        _backup_database(self.database_path, daily=True)
+        snapshots = self.database_path.parent / "backups"
+        first = next(snapshots.glob("daily-*"))
+        self.assertIsNotNone(get_dashboard_video(first, self.video_id))
+        self.assertTrue(self._request("/api/health")[1]["daily_backup"])
+        with patch("yt_tier1_engine.dashboard.sqlite3.connect") as connect:
+            _backup_database(self.database_path, daily=True)
+            connect.assert_not_called()
+        with patch("yt_tier1_engine.dashboard.date") as date:
+            date.today.return_value.isoformat.return_value = "2099-12-31"
+            _backup_database(self.database_path, daily=True)
+        self.assertEqual(len(list(snapshots.glob("daily-*"))), 2)
+        self.assertEqual(len(list(snapshots.glob("pipeline-*"))), 1)
 
     def test_backup_requires_local_origin_and_creates_readable_snapshot(self):
         endpoint = "/api/actions/backup"

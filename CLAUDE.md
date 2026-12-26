@@ -530,6 +530,27 @@ files.
   for asset-free callout/B-roll scenes. One existing pytest plugin deprecation
   warning remains.
 
+### 2026-12-26 — Local Gemini accounting and backups
+
+- SQLite records attempts across scoring, research and both script passes.
+  Settings controls a shared daily cap. Blank is unlimited and zero pauses.
+  Retry and fallback attempts consume slots. Optional per-model INR estimates
+  are documented in README. No live Gemini calls were needed for validation.
+- The dashboard checks at startup and hourly for a local daily SQLite backup.
+  Verified the first automatic snapshot, manual backup separation, desktop
+  and mobile layouts, and 119 Python tests. Media is excluded.
+
+### 2026-12-26 — YouTube OAuth setup
+
+- Installed the existing youtube extra in the project .venv. Added
+  `youtube-connect` to verify channel identity with a read-only first grant.
+  Captioned uploads request youtube.force-ssl. Token writes are atomic.
+- 113 Python tests passed, including mocked consent and channel checks.
+  Live read-only authorization verified for StoryFoundry via channels.list
+  and an Analytics reports.query using the saved token. Both credential
+  files are Git-ignored. Publishing permissions have not been requested.
+  Dashboard checks file presence only.
+
 ### 2026-12-26 — Dashboard settings
 
 - Open `/#settings` for on-demand local configuration, tooling and storage

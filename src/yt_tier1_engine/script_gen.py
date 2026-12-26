@@ -19,6 +19,7 @@ from yt_tier1_engine.db import (
 )
 from yt_tier1_engine.gemini_models import (
     configured_model_chain,
+    gemini_client,
     generate_content_with_fallback,
 )
 from yt_tier1_engine.gemini_schema import gemini_json_schema
@@ -380,6 +381,8 @@ def _read_feedback(path: str | Path) -> str:
 def _structured_response(
     client: Any,
     *,
+    database_path: str | Path,
+    video_id: int,
     model_chain: tuple[str, ...],
     prompt: str,
     response_model: type[BaseModel],
@@ -395,6 +398,7 @@ def _structured_response(
             temperature=0.4,
         ),
         task=task,
+        database_path=database_path, video_id=video_id,
     )
     if not getattr(response, "text", None):
         raise RuntimeError(f"Gemini returned an empty {task} response.")
@@ -565,7 +569,7 @@ def generate_script(
 
     client = None
     try:
-        client = genai.Client(api_key=api_key)
+        client = gemini_client(api_key)
         report(10, "Asking Gemini for titles, thumbnails, and opening hook")
         package = PackagingPass.model_validate_json(
             _structured_response(
@@ -579,6 +583,7 @@ def generate_script(
                 ),
                 response_model=PackagingPass,
                 task="script packaging",
+                database_path=database_path, video_id=resolved_video_id,
             )
         )
         _validate_packaging(
@@ -601,6 +606,7 @@ def generate_script(
                 ),
                 response_model=BodyPass,
                 task="script body",
+                database_path=database_path, video_id=resolved_video_id,
             )
         )
         report(84, "Checking scene order, claims, and visual structure")

@@ -119,6 +119,31 @@ proceed automatically, but the saved package sets `fact_check_required` and
 adds a Gate 1 review warning. The dashboard enables this option with a visible
 single-source warning; fact-check the script before approval.
 
+## Connect a YouTube channel
+
+Enable YouTube Data API v3 and YouTube Analytics API in the same Google
+Cloud project. Configure Google Auth Platform and add your account as a
+test user if the app is external and in testing. Create a Desktop app OAuth
+client and save the downloaded JSON as `data/youtube_client_secrets.json`.
+Keep the file private. From the project root on Windows, run
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[youtube]"
+.\.venv\Scripts\python.exe -m yt_tier1_engine youtube-connect
+```
+
+Choose the account for your channel in the browser. The first connection
+requests read-only YouTube and Analytics access. Check the channel name and
+ID printed in the terminal. The command does not upload or change video
+state. The token is saved locally in `data/youtube_token.json`. Override the
+two locations with `YOUTUBE_CLIENT_SECRETS_PATH` and `YOUTUBE_TOKEN_PATH`.
+Keep them separate and outside version control.
+
+Live uploads request additional consent when needed. Caption insertion
+requires the broader `youtube.force-ssl` scope. Dry runs skip authorization.
+See [Google's Python quickstart](https://developers.google.com/youtube/v3/quickstart/python)
+and [caption permissions](https://developers.google.com/youtube/v3/docs/captions/insert).
+
 ## Weekly YouTube feedback
 
 Preview the report offline with fictional metrics in a separate file.
@@ -164,6 +189,34 @@ credential presence and storage checks. Restart the server after editing
 saves a verified SQLite snapshot to `backups/` beside the database. Copy
 snapshots to separate storage to protect against drive failure. Back up
 media and configuration separately.
+
+While the dashboard runs, it checks at startup and hourly for today's
+local SQLite snapshot. The first check each day creates a verified
+`backups/daily-<database filename>-YYYY-MM-DD.sqlite3` beside the database.
+Manual snapshots are independent. No copies are automatically deleted.
+
+### Gemini usage and request limits
+
+In **Settings → Gemini usage**, save a daily request limit shared by the
+dashboard and CLI using this database. Blank means unlimited (default).
+Zero pauses new Gemini requests. The count resets at local midnight.
+Each scoring, research and drafting attempt reserves a slot before network
+access. Failures, retries and model switches consume slots. A crash can
+leave an interrupted reservation counted for the rest of the day.
+
+Open Settings or run diagnostics to refresh today's breakdown and monthly
+totals. Tracking starts with this version. The usage table stores counts
+and task identifiers without prompts, responses or API keys. Token totals
+cover only calls with usage metadata. This local cap does not control
+other applications or Google billing.
+
+Optional: define `GEMINI_RATES_INR` in the environment as a JSON object
+mapping each exact model ID to a pair of input and output prices in INR
+per million tokens. For example, the fictional rate entry
+`{"example-model":[10,20]}` means ₹10 per million prompt tokens and ₹20
+per million remaining tokens. Rates apply when requests complete. The
+dashboard leaves today's estimate unavailable if any attempt lacks rates
+or metadata. Estimates exclude search fees, cache discounts and pricing tiers.
 
 The server binds only to loopback, uses same-origin checks for write requests,
 and does not enable CORS. Use `--port` to select another local port, or

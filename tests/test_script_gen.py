@@ -14,6 +14,7 @@ from yt_tier1_engine.db import (
     save_research_dossier,
 )
 from yt_tier1_engine.script_gen import generate_script
+from yt_tier1_engine.usage import usage_summary
 
 
 def dossier_payload() -> dict:
@@ -244,6 +245,10 @@ class ScriptGenerationTests(unittest.TestCase):
             script_path.read_text(encoding="utf-8").strip(),
         )
         self.assertEqual(client.models.generate_content.call_count, 2)
+        usage = usage_summary(self.database_path)
+        self.assertEqual(usage["today"]["requests"], 2)
+        self.assertEqual({item["task"] for item in usage["breakdown"]}, {"script packaging", "script body"})
+        self.assertEqual({item["video_id"] for item in usage["breakdown"]}, {self.video_id})
         self.assertIn("Asking Gemini for titles, thumbnails, and opening hook", [item[1] for item in progress_updates])
         self.assertIn("narration scenes", progress_updates[2][1])
         for request in client.models.generate_content.call_args_list:

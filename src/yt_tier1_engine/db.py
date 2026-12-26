@@ -124,6 +124,21 @@ def initialize_database(database_path: str | Path) -> None:
 
     states_sql = ", ".join(f"'{state}'" for state in VIDEO_STATES)
     with _connect(path) as connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS gemini_usage (
+                id INTEGER PRIMARY KEY, day TEXT NOT NULL, task TEXT NOT NULL,
+                model TEXT NOT NULL, video_id INTEGER, retry INTEGER NOT NULL,
+                fallback INTEGER NOT NULL, status TEXT NOT NULL,
+                tokens INTEGER, estimated_inr REAL
+            )
+        """)
+        connection.execute("CREATE INDEX IF NOT EXISTS usage_day ON gemini_usage(day)")
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS gemini_limits (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                daily_limit INTEGER CHECK(daily_limit >= 0)
+            )
+        """)
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS topics (

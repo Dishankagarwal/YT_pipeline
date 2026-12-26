@@ -20,6 +20,7 @@ from trafilatura.settings import use_config
 from yt_tier1_engine.db import DiscoveredVideo, get_discovered_video, save_research_dossier
 from yt_tier1_engine.gemini_models import (
     configured_model_chain,
+    gemini_client,
     generate_content_with_fallback,
 )
 from yt_tier1_engine.gemini_schema import gemini_json_schema
@@ -374,7 +375,7 @@ def research_video(
     grounded_sources: list[dict[str, str]] = []
     extracted_sources: list[dict[str, str]] = []
     try:
-        client = genai.Client(api_key=api_key)
+        client = gemini_client(api_key)
         report(12, "Asking Gemini to research and cite sources")
         try:
             grounded, _used_model = generate_content_with_fallback(
@@ -386,6 +387,7 @@ def research_video(
                     temperature=0.2,
                 ),
                 task="grounded research",
+                database_path=database_path, video_id=video_id,
             )
         except genai.errors.APIError as error:
             if error.code != 429 and error.status != "RESOURCE_EXHAUSTED":
@@ -436,6 +438,7 @@ def research_video(
                     temperature=0.2,
                 ),
                 task="direct-source research",
+                database_path=database_path, video_id=video_id,
             )
             report(78, "Validating the source-based research dossier")
             if not getattr(direct_response, "text", None):
