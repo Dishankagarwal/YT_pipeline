@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 import logging
@@ -49,6 +48,7 @@ class SceneVisual:
     scene_id: int
     media_path: Path | None
     is_video: bool
+    cutaway: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -831,6 +831,7 @@ def render_scene_visuals(
         )
         if scene_id in generated or scene_id < 1:
             raise ValueError("Script scene IDs must be unique positive integers.")
+        cutaway = generate_cutaway(scene, selected_title, visual_directory)
         if visual_type == "stock_video":
             path = fetch_stock_clip(
                 database_path=database_path,
@@ -844,100 +845,124 @@ def render_scene_visuals(
             if path is None:
                 path = visual_directory / f"scene_{scene_id}_fallback.png"
                 _render_evidence_card(scene, selected_title, dossier, path)
-                generated[scene_id] = SceneVisual(scene_id, path, False)
+                generated[scene_id] = SceneVisual(scene_id, path, False, cutaway)
             else:
                 generated[scene_id] = SceneVisual(
                     scene_id,
                     path,
                     path.suffix.casefold() == ".mp4",
+                    cutaway,
                 )
             continue
 
         path = visual_directory / f"scene_{scene_id}.png"
         if visual_type == "custom_chart":
             if not render_charts:
-                generated[scene_id] = SceneVisual(scene_id, None, False)
+                generated[scene_id] = SceneVisual(scene_id, None, False, cutaway)
                 continue
             _render_chart(scene, selected_title, dossier, path)
         elif visual_type in {"callout_card", "primary_doc"}:
             _render_evidence_card(scene, selected_title, dossier, path)
         else:
             raise ValueError(f"Unsupported scene visual type: {visual_type}.")
-        generated[scene_id] = SceneVisual(scene_id, path, False)
+        generated[scene_id] = SceneVisual(scene_id, path, False, cutaway)
     if not generated:
         raise ValueError("Script contains no scenes to illustrate.")
     report(100, f"Prepared {len(generated)} scene visuals")
     return generated
 
 
-def generate_thumbnails(
-    *,
-    script: Any,
-    output_dir: str | Path,
-) -> list[Path]:
+def generate_cutaway(scene: Any, title: str, directory: Path) -> Path:
+    scene_id = int(_value(scene, "scene_id"))
+    path = directory / f"cutaway_{scene_id}.png"
+    headline, takeaway = _evidence_card_copy(scene, title)
+    text = takeaway if _value(scene, "visual_type") == "custom_chart" else headline
+    _poster(text, scene_id - 1, thumbnail=False).save(path)
+    return path
+
+
+def _illustration(index: int) -> Image.Image:
+    """Draw a technology motif on the right, keeping the left clear for copy."""
+    accent, base = [
+        ("#a9fb68", "#183e32"), ("#ffb654", "#50243d"), ("#6de7ff", "#162f68")
+    ][index % 3]
+    gradient = Image.radial_gradient("L").resize((1100, 1100))
+    image = Image.new("RGB", (1280, 720), "#080e19")
+    image.paste(ImageOps.colorize(gradient, base, "#080e19"), (385, -190))
+    draw = ImageDraw.Draw(image)
+    for x in range(660, 1280, 32):
+        for y in range(8, 720, 32):
+            draw.ellipse((x, y, x+2, y+2), fill="#435068")
+    cx, cy = 950, 360
+    if index % 3 == 0:
+        # Layered neural network
+        layers = [
+            [(cx + 119*(i-2), cy + 82*j - 41*(n-1)) for j in range(n)]
+            for i, n in enumerate((3, 5, 7, 5, 1))
+        ]
+        for left, right in zip(layers, layers[1:]):
+            for a in left:
+                for b in right:
+                    draw.line([a, b], "#47796a", width=2)
+            draw.line([left[len(left)//2], right[len(right)//2]], accent, width=6)
+        for layer in layers:
+            for x, y in layer:
+                r = 28 if len(layer) == 1 else 15
+                draw.ellipse((x-r, y-r, x+r, y+r), accent if y == cy else "#0e2030", accent, 4)
+    elif index % 3 == 1:
+        # Fingerprint ridges, broken up at the scan line.
+        for i in range(1, 19):
+            r = 13*i
+            draw.arc((cx-r, cy-1.2*r, cx+r, cy+1.2*r), 106+i*3, 421-i*2,
+                     accent if i % 4 else "#fff0c4", width=6)
+        draw.rectangle((674, 353, 1226, 367), "#200f24")
+        draw.line((680, 360, 1220, 360), "#fff4c4", 4)
+    else:
+        for axis in range(-4, 5):
+            for sign in (-1, 1):
+                for vertical in (True, False):
+                    points = [(axis*36, sign*174), (axis*36, sign*218), (axis*58, sign*304)]
+                    draw.line([(cx+x, cy+y) if vertical else (cx+y, cy+x) for x,y in points],
+                              "#57adce", width=4)
+        for r in (186, 160, 116):
+            draw.rounded_rectangle((cx-r, cy-r, cx+r, cy+r), 22, "#0d1931", accent, 5)
+        for i in range(4):
+            for j in range(4):
+                x, y = cx-92+i*48, cy-92+j*48
+                draw.rounded_rectangle((x,y,x+40,y+40), 5, accent if i >= j else "#2669ac")
+    return image
+
+
+def _poster(text: str, index: int, *, thumbnail: bool) -> Image.Image:
+    image = _illustration(index)
+    draw = ImageDraw.Draw(image)
+    text = " ".join(text.split())
+    for size in range(118 if thumbnail else 68, 15, -2):
+        font = _font(size, True)
+        lines = _wrap_pixels(draw, text, font, 600)
+        step = round(size * 1.24)
+        if len(lines)*step <= 510 and all(draw.textlength(line, font=font) <= 600 for line in lines):
+            break
+    else:
+        raise ValueError("Display text is too long to fit the artwork.")
+    y = (720 - len(lines)*step)//2
+    accent = ("#a9fb68", "#ffb654", "#6de7ff")[index % 3]
+    draw.rectangle((58, y-22, 162, y-15), accent)
+    for line in lines:
+        draw.text((54, y), line, font=font, fill=accent if line == lines[-1] else "#ffffff")
+        y += step
+    return image
+
+
+def generate_thumbnails(*, script: Any, output_dir: str | Path) -> list[Path]:
     concepts = list(_value(script, "thumbnail_concepts"))
     if len(concepts) != 3:
         raise ValueError("Script package must contain exactly three thumbnail concepts.")
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
-    palettes = [
-        ("#10233a", "#70d8a7", "#f5f0d4"),
-        ("#321d31", "#ffba62", "#fff3de"),
-        ("#132d2b", "#7bbaff", "#f4f7ff"),
-    ]
-    title = str(_value(script, "selected_title"))
-    paths: list[Path] = []
-    digests: set[str] = set()
-    for index, (concept, palette) in enumerate(zip(concepts, palettes), start=1):
-        background, accent, foreground = palette
-        image = Image.new("RGB", (1280, 720), background)
-        draw = ImageDraw.Draw(image)
-        draw.rectangle((0, 0, 1280, 20), fill=accent)
-        draw.ellipse((825, -190, 1470, 455), fill=accent)
-        draw.ellipse((945, -65, 1350, 340), fill=background)
-        draw.rounded_rectangle((770, 360, 1195, 670), radius=36, fill="#0b121d")
-        draw.text((72, 55), "TECHNOLOGY / CASE STUDY", font=_font(18, True), fill=accent)
-        draw.rounded_rectangle((70, 116, 720, 124), radius=4, fill=accent)
-        text_overlay = str(_value(concept, "text_overlay"))
-        y = _draw_wrapped(
-            draw,
-            text_overlay,
-            (72, 165),
-            _font(63, True),
-            foreground,
-            665,
-            77,
-            max_lines=4,
-        )
-        _draw_wrapped(
-            draw,
-            title,
-            (75, min(y + 28, 590)),
-            _font(25),
-            "#aebed0",
-            650,
-            34,
-            max_lines=2,
-        )
-        draw.text((815, 445), f"ANGLE 0{index}", font=_font(17, True), fill=accent)
-        visual = str(_value(concept, "visual_concept"))
-        _draw_wrapped(
-            draw,
-            visual,
-            (815, 485),
-            _font(28, True),
-            foreground,
-            325,
-            38,
-            max_lines=4,
-        )
-        fact_ref = str(_value(concept, "fact_ref"))
-        draw.text((75, 670), f"FACT CHECKED · {fact_ref}", font=_font(15, True), fill="#8496ac")
-        path = destination / f"thumbnail_{index}.png"
-        image.save(path, format="PNG", optimize=True)
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        if digest in digests:
-            raise RuntimeError("Thumbnail generator produced duplicate candidates.")
-        digests.add(digest)
+    paths = []
+    for index, concept in enumerate(concepts):
+        path = destination / f"thumbnail_{index+1}.png"
+        _poster(str(_value(concept, "text_overlay")), index, thumbnail=True).save(path)
         paths.append(path)
     return paths

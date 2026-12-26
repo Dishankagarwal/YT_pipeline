@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -16,12 +18,14 @@ from yt_tier1_engine.db import (
     get_asset_licenses,
     get_dashboard_video,
     get_script_package,
+    get_tts_scene_assets,
     transition_video,
 )
 from yt_tier1_engine.script_gen import ScriptArtifact
 from yt_tier1_engine.tts import SceneAudio, generate_scene_audio
 from yt_tier1_engine.visuals import (
     SceneVisual,
+    generate_cutaway,
     generate_thumbnails,
     render_scene_visuals,
 )
@@ -29,7 +33,7 @@ from yt_tier1_engine.visuals import (
 FPS = 30
 LOUDNORM = "loudnorm=I=-14:TP=-1.5:LRA=11"
 REMOTION_TRANSITION_FRAMES = 12
-REMOTION_MAX_VISUAL_BEAT_SECONDS = 12
+VISUAL_BEAT_SECONDS = 7
 
 
 @dataclass(frozen=True)
@@ -173,6 +177,12 @@ def _probe_duration(audio_path: Path) -> float:
     return duration
 
 
+def _beat_count(seconds: float) -> int:
+    if seconds < 10:
+        return 1
+    return max(math.ceil(seconds / 8), round(seconds / VISUAL_BEAT_SECONDS))
+
+
 def _zoompan_filter(beat_seconds: float = 12.0, fps: int = 30) -> str:
     if beat_seconds <= 0 or fps <= 0:
         raise ValueError("Visual beat duration and frame rate must be positive.")
@@ -207,7 +217,8 @@ def render_scene_segment(
     if visual.media_path is None:
         raise ValueError("FFmpeg scene rendering requires a visual asset path.")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    zoompan = _zoompan_filter()
+    beat = duration / _beat_count(duration)
+    zoompan = _zoompan_filter(beat) if visual.cutaway else _zoompan_filter()
     if visual.is_video:
         visual_filter = (
             "[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
@@ -223,6 +234,19 @@ def render_scene_segment(
             "format=yuv420p[v]"
         )
         input_args = ["-loop", "1", "-framerate", "30", "-i", str(visual.media_path)]
+    cutaway_args = []
+    if visual.cutaway and beat < duration:
+        # Keep the original track running underneath a short dissolve.
+        cutaway_args = ["-loop", "1", "-framerate", "30", "-i", str(visual.cutaway)]
+        # Evaluate one tiny opacity mask per frame, not a formula per HD pixel.
+        # Hold the final image through the last frame.
+        time = f"min(T+0.4,{duration - 0.4})"
+        mask = f"255*clip(({beat/2}-abs(mod({time},{2*beat})-{1.5*beat}))/0.4,0,1)"
+        visual_filter = visual_filter.removesuffix("[v]") + (
+            f"[base];[2:v]scale=1920:1080,setsar=1,format=yuv420p[art];"
+            f"nullsrc=s=16x16:r=30:d={duration:.3f},geq=lum='{mask}':cb='{mask}':cr='{mask}',"
+            "scale=1920:1080:flags=neighbor[mask];[base][art][mask]maskedmerge[v]"
+        )
     audio_filter = (
         "[1:a]aresample=48000,apad,"
         f"atrim=duration={duration:.3f},"
@@ -236,6 +260,7 @@ def render_scene_segment(
         *input_args,
         "-i",
         str(audio.audio_path),
+        *cutaway_args,
         "-filter_complex",
         f"{visual_filter};{audio_filter}",
         "-map",
@@ -483,6 +508,7 @@ def build_remotion_manifest(
     asset_licenses: list[Any] | None = None,
     bg_music_path: Path | None = None,
     fps: int = FPS,
+    opening: bool = True,
 ) -> dict[str, Any]:
     if fps <= 0:
         raise ValueError("Remotion frame rate must be positive.")
@@ -531,7 +557,7 @@ def build_remotion_manifest(
             scene_type = "chart"
             asset_path = None
             asset_type = None
-        elif scene_index == 0:
+        elif scene_index == 0 and opening:
             scene_type = "hook"
             visual = visuals[scene_id]
             use_visual_asset = (
@@ -627,29 +653,26 @@ def build_remotion_manifest(
         audio_start_frame += audio_frames
 
     visual_beats: list[dict[str, Any]] = []
-    beat_frames = REMOTION_MAX_VISUAL_BEAT_SECONDS * fps
     for scene_index, scene in enumerate(scenes):
-        elapsed_frames = 0
-        beat_index = 0
-        while elapsed_frames < scene["durationInFrames"]:
-            remaining_frames = scene["durationInFrames"] - elapsed_frames
-            beat_duration = min(
-                beat_frames,
-                remaining_frames,
-            )
-            beat_start_offset = elapsed_frames
-            if beat_index:
-                beat_start_offset -= REMOTION_TRANSITION_FRAMES
-                if remaining_frames <= beat_frames:
-                    beat_duration += REMOTION_TRANSITION_FRAMES
+        length = scene["audioDurationInFrames"]
+        count = _beat_count(length / fps)
+        artwork = visuals[scene["sceneId"]].cutaway
+        art_path = stage_asset(artwork, f"cutaway_{scene['sceneId']}.png") if artwork and count > 1 else None
+        for beat_index in range(count):
+            # Divide the audio evenly and overlap every adjacent pair, including
+            # the middle beats. This avoids tiny tail shots and gaps in the fade.
+            boundary = scene["audioStartFrame"] + round(length * beat_index / count)
+            start = max(0, boundary - REMOTION_TRANSITION_FRAMES)
+            end = scene["audioStartFrame"] + round(length * (beat_index + 1) / count)
             direction = scene["zoomDirection"]
             if beat_index % 2:
                 direction = "out" if direction == "in" else "in"
             visual_beats.append(
                 {
                     **scene,
-                    "startFrame": scene["startFrame"] + beat_start_offset,
-                    "durationInFrames": beat_duration,
+                    "startFrame": start,
+                    "durationInFrames": end - start,
+                    "cutawayPath": art_path if beat_index % 2 else None,
                     "layout": layout_names[
                         (scene_index + beat_index) % len(layout_names)
                     ],
@@ -657,8 +680,6 @@ def build_remotion_manifest(
                     "beatIndex": beat_index,
                 }
             )
-            elapsed_frames += beat_duration
-            beat_index += 1
 
     music_asset = None
     if bg_music_path is not None:
@@ -714,6 +735,8 @@ def render_with_remotion(
         "20",
         "--pixel-format",
         "yuv420p",
+        "--color-space=bt709",
+        "--image-format=png",
         "--overwrite",
     ]
     try:
@@ -806,6 +829,64 @@ def _verify_outputs(video_path: Path, captions_path: Path, thumbnails: list[Path
                     )
         except OSError as error:
             raise RuntimeError(f"Thumbnail is invalid: {thumbnail.name}") from error
+
+
+def preview_scene(
+    database_path: Path, video_id: int, scene_id: int, output_dir: Path,
+    engine: str, seconds: float | None = None,
+) -> Path:
+    """Render a bounded preview from local assets, leaving the approved run intact."""
+    if engine not in {"ffmpeg", "remotion"}:
+        raise ValueError("Unknown preview engine.")
+    video = get_dashboard_video(database_path, video_id)
+    if not video or video.status not in {"SCRIPT_APPROVED", "RENDERED", "QA_APPROVED", "UPLOADED", "ANALYZED"}:
+        raise ValueError("Preview requires an approved script.")
+    script = ScriptArtifact.model_validate_json(get_script_package(database_path, video_id) or "{}")
+    scene = next((s for s in script.scenes if s.scene_id == scene_id), None)
+    if scene is None:
+        raise ValueError(f"Unknown scene {scene_id}.")
+    cached = next((a for a in get_tts_scene_assets(database_path, video_id) if a.scene_id == scene_id), None)
+    if not cached or cached.text_sha256 != hashlib.sha256(scene.narration.encode()).hexdigest():
+        raise ValueError("This scene needs cached narration matching the approved script.")
+    run = output_dir / str(video_id)
+    source = run / "audio" / f"scene_{scene_id}.mp3"
+    if not source.is_file() or source.resolve() != Path(cached.audio_path).resolve():
+        raise ValueError("Cached scene audio is missing from this run.")
+    full_duration = _probe_duration(source)
+    duration = full_duration
+    if seconds is not None:
+        if not 0 < seconds <= duration:
+            raise ValueError(f"Preview seconds must be positive and at most {duration:.2f}.")
+        duration = seconds
+    out = run / "previews" / f"{engine}_{scene_id}"
+    out.mkdir(parents=True, exist_ok=True)
+    audio = SceneAudio(scene_id, source, scene.narration, len(scene.narration), cached.provider)
+    visual_dir = run / "visuals"
+    media = next((p for p in (
+        visual_dir / f"stock_{scene_id}.mp4", visual_dir / f"commons_{scene_id}.png",
+        visual_dir / f"scene_{scene_id}.png", visual_dir / f"scene_{scene_id}_fallback.png",
+    ) if p.is_file() and p.stat().st_size), None)
+    if media is None and engine == "ffmpeg":
+        raise ValueError("FFmpeg preview requires an existing scene visual.")
+    visual = SceneVisual(scene_id, media, bool(media and media.suffix == ".mp4"),
+                         generate_cutaway(scene, script.selected_title, out))
+    path = out / "preview.mp4"
+    if engine == "remotion":
+        captions = out / "captions.srt"
+        write_script_captions([audio], {scene_id: full_duration}, captions)
+        script.scenes = [scene]
+        manifest = build_remotion_manifest(
+            script=script, audio_tracks=[audio], durations={scene_id: duration},
+            visuals={scene_id: visual}, captions_path=captions, public_dir=out / "assets",
+            asset_licenses=get_asset_licenses(database_path, video_id), opening=scene_id == 1,
+        )
+        render_with_remotion(manifest_path=write_remotion_manifest(manifest, out / "manifest.json"),
+                             public_dir=out / "assets", output_path=path)
+    else:
+        render_scene_segment(audio=audio, visual=visual, duration=duration, output_path=path)
+    _normalize_remotion_audio(path)
+    _verify_final_video(path)
+    return path
 
 
 def build_approved_video(

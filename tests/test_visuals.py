@@ -429,6 +429,13 @@ class VisualsTests(unittest.TestCase):
         )
         self.assertEqual(len(thumbnails), 3)
         self.assertEqual(len({path.read_bytes() for path in thumbnails}), 3)
+        for concept in concepts:
+            concept.visual_concept = "Internal directions should never appear on screen"
+        alternate = generate_thumbnails(
+            script=SimpleNamespace(thumbnail_concepts=concepts),
+            output_dir=self.root / "alternate",
+        )
+        self.assertEqual([p.read_bytes() for p in thumbnails], [p.read_bytes() for p in alternate])
         for thumbnail in thumbnails:
             with Image.open(thumbnail) as image:
                 self.assertEqual(image.format, "PNG")

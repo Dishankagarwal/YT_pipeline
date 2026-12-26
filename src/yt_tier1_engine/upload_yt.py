@@ -136,9 +136,14 @@ def _credentials(client_path: Path, token_path: Path, *, analytics: bool = False
     return credentials
 
 
-def youtube_credentials(*, analytics: bool = False) -> Any:
+def youtube_credential_paths() -> tuple[Path, Path]:
     client_path = Path(os.getenv("YOUTUBE_CLIENT_SECRETS_PATH") or "data/youtube_client_secrets.json")
     token_path = Path(os.getenv("YOUTUBE_TOKEN_PATH") or "data/youtube_token.json")
+    return client_path, token_path
+
+
+def youtube_credentials(*, analytics: bool = False) -> Any:
+    client_path, token_path = youtube_credential_paths()
     return _credentials(client_path, token_path, analytics=analytics)
 
 

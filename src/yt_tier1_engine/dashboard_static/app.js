@@ -715,6 +715,68 @@ async function selectVideo(videoId) {
 }
 
 $("#refresh-button").addEventListener("click", loadOverview);
+
+function healthRows(selector, entries, labels) {
+  const rows = Object.entries(entries).map(([key, value]) => {
+    const row = node("div", "health-row");
+    const text = labels ? labels[Number(value)] : value;
+    row.append(node("span", "", key), node("strong", labels && !value ? "missing" : "", text));
+    return row;
+  });
+  $(selector).replaceChildren(...rows);
+}
+
+function storageSize(bytes) {
+  if (bytes === null) return "Unavailable";
+  if (bytes < 1024) return bytes + " B";
+  const power = Math.min(4, Math.floor(Math.log2(bytes) / 10));
+  return (bytes / 1024 ** power).toFixed(1) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][power];
+}
+
+async function checkHealth(backup = false) {
+  const status = $("#health-status");
+  const run = $("#health-run");
+  const save = $("#health-backup");
+  if (run.disabled) return;
+  run.disabled = save.disabled = true;
+  status.textContent = backup ? "Verifying backup…" : "Checking workspace…";
+  let saved = false;
+  try {
+    if (backup) {
+      await request("/api/actions/backup", {method: "POST", body: "{}"});
+      saved = true;
+    }
+    const {tools, oauth, keys, storage, latest_backup} = await request("/api/health");
+    const libraries = tools["YouTube libraries"];
+    delete tools["YouTube libraries"];
+    healthRows("#health-youtube", {"Python libraries": libraries, ...oauth}, ["Missing", "Found"]);
+    healthRows("#health-keys", keys, ["Not set", "Configured"]);
+    healthRows("#health-tools", tools, ["Missing", "Found"]);
+    healthRows("#health-storage", Object.fromEntries(
+      Object.entries(storage).map(([name, bytes]) => [name, storageSize(bytes)])
+    ));
+    $("#health-next").textContent = !libraries
+      ? 'In the project environment, run python -m pip install -e ".[youtube]"'
+      : !oauth["Desktop client"] ? "Set YOUTUBE_CLIENT_SECRETS_PATH to your desktop OAuth client JSON."
+      : !oauth["Saved token"] ? "Google sign-in runs on first live use. Dry runs stay offline."
+      : "Local files found. Google access has not been verified.";
+    $("#health-latest").textContent = latest_backup ? "Latest · backups/" + latest_backup : "No dashboard backup yet.";
+    status.textContent = (saved ? "Backup verified · " : "Checked · ") + new Date().toLocaleTimeString();
+  } catch (error) {
+    status.textContent = (saved ? "Backup verified. Refresh failed. " : "") + error.message;
+  } finally {
+    run.disabled = save.disabled = false;
+  }
+}
+
+function openHealth() {
+  setConnectionsOpen(false);
+  $("#health").showModal();
+  checkHealth();
+}
+$("#health-open").addEventListener("click", openHealth);
+$("#health-run").addEventListener("click", () => checkHealth());
+$("#health-backup").addEventListener("click", () => checkHealth(true));
 document.querySelectorAll(".step-tab").forEach((tab) => {
   tab.addEventListener("click", () => setActiveStep(tab.dataset.step));
 });
@@ -787,4 +849,5 @@ $("#topic-form").addEventListener("submit", async (event) => {
 });
 
 loadOverview();
+if (location.hash === "#settings") openHealth();
 window.setInterval(loadOverview, 4000);

@@ -40,6 +40,7 @@ type TimedScene = {
   layout: "left" | "right" | "center";
   zoomDirection: "in" | "out";
   beatIndex?: number;
+  cutawayPath?: string | null;
 };
 type Caption = {startFrame: number; endFrame: number; text: string};
 export type RenderManifest = {
@@ -74,12 +75,8 @@ const SceneLayer: React.FC<{
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const fadeFrames = Math.min(12, Math.floor(scene.durationInFrames / 3));
-  const opacity = interpolate(
-    frame,
-    [0, fadeFrames, scene.durationInFrames - fadeFrames, scene.durationInFrames],
-    [0, 1, 1, 0],
-    {extrapolateLeft: "clamp", extrapolateRight: "clamp"},
-  );
+  // The incoming layer dissolves over an opaque outgoing layer.
+  const opacity = sceneIndex === 0 ? 1 : Math.min(1, frame / Math.max(1, fadeFrames));
   const beatProgress = Math.min(frame / Math.max(scene.durationInFrames - 1, 1), 1);
   const zoomIn = scene.zoomDirection === "in";
   const zoomRange = 0.08 * Math.min(scene.durationInFrames, fps * 12) / (fps * 12);
@@ -87,6 +84,17 @@ const SceneLayer: React.FC<{
     ? 1 + beatProgress * zoomRange
     : 1 + (1 - beatProgress) * zoomRange;
   const drift = (beatProgress - 0.5) * 48 * (zoomIn ? 1 : -1);
+
+  if (scene.cutawayPath) {
+    return (
+      <AbsoluteFill style={{opacity, overflow: "hidden", background: COLORS.background}}>
+        <Img src={assetUrl(scene.cutawayPath)} style={{
+          width: "100%", height: "100%", objectFit: "cover",
+          transform: `scale(${1 + 0.04 * (zoomIn ? beatProgress : 1 - beatProgress)})`,
+        }} />
+      </AbsoluteFill>
+    );
+  }
 
   return (
     <AbsoluteFill style={{opacity, overflow: "hidden", backgroundColor: COLORS.background}}>

@@ -6,14 +6,17 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -33,6 +36,7 @@ from yt_tier1_engine.db import (
 from yt_tier1_engine.ingest import IngestResult, ingest_topics
 from yt_tier1_engine.research import research_video
 from yt_tier1_engine.script_gen import generate_script
+from yt_tier1_engine.upload_yt import youtube_credential_paths
 from yt_tier1_engine.validation import validate_topic
 
 LOGGER = logging.getLogger(__name__)
@@ -217,6 +221,67 @@ class DashboardState:
     jobs: JobManager
 
 
+def _nonempty(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except (OSError, ValueError):
+        return False
+
+
+def _system_health(state: DashboardState) -> dict[str, Any]:
+    """On-demand local checks only. Never return credential values or paths."""
+    client, token = youtube_credential_paths()
+    remotion = Path(__file__).resolve().parents[2] / "remotion" / "node_modules"
+    tools = {
+        "YouTube libraries": all(find_spec(m) for m in ("googleapiclient", "google_auth_oauthlib")),
+        "Kokoro": all(find_spec(m) for m in ("kokoro", "soundfile", "torch")),
+        "Remotion CLI": _nonempty(remotion / "@remotion" / "cli" / "package.json"),
+        "FFmpeg": bool(shutil.which("ffmpeg")),
+        "FFprobe": bool(shutil.which("ffprobe")),
+        "Node.js": bool(shutil.which("node")),
+    }
+    storage = {}
+    root = state.output_dir.resolve()
+    try:
+        volume = next(p for p in (root, *root.parents) if p.exists())
+        storage["Free on render drive"] = shutil.disk_usage(volume).free
+        storage["Database"] = state.database_path.stat().st_size
+        storage["Run files"] = sum(
+            p.stat().st_size for p in root.rglob("*") if not p.is_symlink() and p.is_file()
+        )
+    except OSError:
+        storage["Run files"] = None
+    backups = state.database_path.parent / "backups"
+    latest = max(backups.glob("pipeline-*.sqlite3"), default=None)
+    return {
+        "tools": tools,
+        "oauth": {"Desktop client": _nonempty(client), "Saved token": _nonempty(token)},
+        "keys": {key: bool(os.getenv(key, "").strip()) for key in (
+            "GEMINI_API_KEY", "YOUTUBE_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY"
+        )},
+        "storage": storage,
+        "latest_backup": latest.name if latest else None,
+    }
+
+
+def _backup_database(database: Path) -> None:
+    directory = database.parent / "backups"
+    directory.mkdir(exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    target = directory / f"pipeline-{stamp}.sqlite3"
+    temporary = target.with_suffix(".partial")
+    temporary.touch(exist_ok=False)
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
+             closing(sqlite3.connect(temporary)) as copy:
+            source.backup(copy)
+            if copy.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise sqlite3.DatabaseError("Backup verification failed.")
+        temporary.rename(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _overview(state: DashboardState) -> dict[str, Any]:
     videos = list_dashboard_videos(state.database_path)
     counts = {status: 0 for status in VIDEO_STATES}
@@ -345,6 +410,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/overview":
                 self._send_json(200, _overview(self.state))
+                return
+            if path == "/api/health":
+                self._send_json(200, _system_health(self.state))
                 return
             if path == "/api/jobs":
                 self._send_json(200, {"jobs": self.state.jobs.list()})
@@ -551,6 +619,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         try:
             payload = self._read_json()
+            if path == "/api/actions/backup":
+                try:
+                    _backup_database(self.state.database_path)
+                except (OSError, sqlite3.Error):
+                    self._send_json(500, {"error": "Backup failed. Check disk space and write permissions."})
+                    return
+                self._send_json(201, {"verified": True})
+                return
             retry_match = re.fullmatch(r"/api/jobs/([a-f0-9]{32})/retry", path)
             if retry_match:
                 self._send_json(

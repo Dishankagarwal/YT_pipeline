@@ -1,3 +1,4 @@
+import hashlib
 import json
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ from yt_tier1_engine.render import (
     _verify_final_video,
     build_remotion_manifest,
     build_approved_video,
+    preview_scene,
     render_scene_segment,
     render_with_remotion,
 )
@@ -249,7 +251,40 @@ class RenderWorkflowTests(unittest.TestCase):
             (self.root / "remotion_assets" / "visual_001.png").exists()
         )
 
+    def test_preview_requires_matching_cached_narration(self) -> None:
+        with self.assertRaisesRegex(ValueError, "cached narration"):
+            preview_scene(self.database_path, self.video_id, 1, self.root / "runs", "ffmpeg")
+        self.assertFalse((self.run_dir / "previews").exists())
+
+    def test_preview_leaves_approved_run_intact(self) -> None:
+        final = self.run_dir / "final.mp4"
+        final.write_bytes(b"original")
+        source = self.run_dir / "audio" / "scene_1.mp3"
+        source.parent.mkdir()
+        source.write_bytes(b"cached")
+        image = self.run_dir / "visuals" / "scene_1.png"
+        image.parent.mkdir()
+        image.write_bytes(b"visual")
+        cached = SimpleNamespace(scene_id=1, audio_path=source, provider="mock",
+                                 text_sha256=hashlib.sha256(b"A short narration.").hexdigest())
+        with (
+            patch("yt_tier1_engine.render.get_tts_scene_assets", return_value=[cached]),
+            patch("yt_tier1_engine.render._probe_duration", return_value=22),
+            patch("yt_tier1_engine.render.render_scene_segment") as render,
+            patch("yt_tier1_engine.render._normalize_remotion_audio"),
+            patch("yt_tier1_engine.render._verify_final_video") as verify,
+        ):
+            path = preview_scene(self.database_path, self.video_id, 1, self.root / "runs", "ffmpeg", 16)
+        self.assertEqual(path, self.run_dir / "previews" / "ffmpeg_1" / "preview.mp4")
+        verify.assert_called_once_with(path)
+        self.assertEqual(render.call_args.kwargs["duration"], 16)
+        self.assertEqual(render.call_args.kwargs["output_path"], path)
+        self.assertEqual(final.read_bytes(), b"original")
+        self.assertEqual(get_dashboard_video(self.database_path, self.video_id).status, "SCRIPT_APPROVED")
+
     def test_remotion_manifest_splits_long_scenes_into_visual_beats(self) -> None:
+        art = self.root / "art.png"
+        Image.new("RGB", (64, 36)).save(art)
         audio = self.root / "long_scene.mp3"
         captions = self.root / "captions.srt"
         audio.write_bytes(b"mp3-long")
@@ -272,27 +307,30 @@ class RenderWorkflowTests(unittest.TestCase):
             script=script,
             audio_tracks=[SceneAudio(1, audio, "long narration", 14, "mock")],
             durations={1: 27.0},
-            visuals={1: SceneVisual(1, None, False)},
+            visuals={1: SceneVisual(1, None, False, art)},
             captions_path=captions,
             public_dir=self.root / "remotion_assets",
         )
 
         beats = manifest["visualBeats"]
-        self.assertEqual([beat["startFrame"] for beat in beats], [0, 348, 708])
+        self.assertEqual([bool(b["cutawayPath"]) for b in beats], [False, True, False, True])
+        for left, right in zip(beats, beats[1:]):
+            self.assertEqual(left["startFrame"] + left["durationInFrames"] - right["startFrame"], 12)
+        self.assertEqual([beat["startFrame"] for beat in beats], [0, 190, 393, 596])
         self.assertEqual(
             [beat["durationInFrames"] for beat in beats],
-            [360, 360, 102],
+            [202, 215, 215, 214],
         )
         self.assertTrue(
-            all(beat["durationInFrames"] <= 30 * 13 for beat in beats)
+            all(5 * 30 <= beat["durationInFrames"] <= 8 * 30 for beat in beats)
         )
         self.assertEqual(
             [beat["layout"] for beat in beats],
-            ["left", "right", "center"],
+            ["left", "right", "center", "left"],
         )
         self.assertEqual(
             [beat["zoomDirection"] for beat in beats],
-            ["in", "out", "in"],
+            ["in", "out", "in", "out"],
         )
         self.assertEqual(len(manifest["scenes"]), 1)
         self.assertEqual(manifest["scenes"][0]["audioDurationInFrames"], 810)

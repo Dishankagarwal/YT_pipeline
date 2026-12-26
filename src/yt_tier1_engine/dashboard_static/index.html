@@ -55,12 +55,41 @@
             <p class="settings-footnote">Research and paid services can have usage costs. You approve a script before rendering.</p>
           </section>
         </div>
+        <button id="health-open" class="button button-quiet" type="button" aria-haspopup="dialog">Settings</button>
         <button id="refresh-button" class="button button-quiet" type="button">
           <span aria-hidden="true">↻</span> Refresh
         </button>
       </div>
     </header>
 
+    <dialog id="health" aria-labelledby="health-title">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">LOCAL WORKSPACE</p>
+          <h2 id="health-title">Settings &amp; system health</h2>
+        </div>
+        <form method="dialog"><button class="popover-close" aria-label="Close settings">×</button></form>
+      </div>
+      <p>Local checks only. Keys and files are checked for presence. No requests go to external services.</p>
+      <div class="health-actions">
+        <button id="health-run" class="button button-primary" type="button">Run diagnostics</button>
+        <span id="health-status" role="status"></span>
+      </div>
+      <div class="health-grid">
+        <section><h3>YouTube publishing</h3><div id="health-youtube"></div>
+          <p id="health-next"></p>
+        </section>
+        <section><h3>Research &amp; stock media</h3><div id="health-keys"></div>
+          <p>Edit keys in .env and restart the dashboard. Stock providers and YouTube discovery are optional.</p>
+        </section>
+        <section><h3>Local tools</h3><div id="health-tools"></div></section>
+        <section><h3>Storage &amp; backups</h3><div id="health-storage"></div>
+          <p>SQLite only, including scripts and approvals. Media and .env are excluded.</p>
+          <button id="health-backup" class="button button-quiet" type="button">Back up database</button>
+          <p id="health-latest" role="status"></p>
+        </section>
+      </div>
+    </dialog>
     <main class="page">
       <section class="page-heading">
         <div>

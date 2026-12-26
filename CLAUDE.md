@@ -118,13 +118,13 @@ approval, or revenue.
 - `build --video-id <id>` accepts only `SCRIPT_APPROVED`, assembles 1920×1080
   30-fps H.264/AAC output with FFmpeg, writes script-synced SRT captions (or
   optional faster-whisper output), alternates subtle zoom-in/zoom-out motion
-  every 12 seconds within long visual scenes, verifies all deliverables, then
+  with illustrated cutaways in long scenes, verifies all deliverables, then
   advances to `RENDERED`.
 - `RENDER_ENGINE=ffmpeg|remotion` selects video assembly; the default remains
   FFmpeg. Remotion runs from the self-contained `remotion/` React/TypeScript
   project, with per-video manifests and staged local assets under the run
-  directory. Remotion divides long scenes into visual beats no longer than
-  12.4 seconds, with a new layout and alternating zoom direction; the original
+  directory. Both engines divide scenes of at least 10 seconds into 5–8 second
+  intervals with a 0.4-second dissolve. Remotion varies the layout and zoom. The original
   scene audio is still played once. Scenes use animated charts from dossier
   data, timed captions, transitions, and optional `BG_MUSIC_PATH`. Text-heavy
   fallback cards are not layered beneath Remotion graphics, and old scripts
@@ -530,7 +530,29 @@ files.
   for asset-free callout/B-roll scenes. One existing pytest plugin deprecation
   warning remains.
 
-### 12-second visual beats
+### 2026-12-26 — Dashboard settings
+
+- Open `/#settings` for on-demand local configuration, tooling and storage
+  checks. OAuth file presence uses the same paths as the uploader. No external
+  API calls or credential values are needed.
+- Manual backups use SQLite's online backup API and quick_check before saving
+  beside the database under `backups/`. Tested the first backup in Chrome,
+  desktop and mobile layouts, and 111 passing Python tests.
+
+### 2026-12-26 — Local quality previews on feature/video_quality
+
+- Added `preview-scene` for one approved scene with matching cached audio.
+  Outputs are isolated under the run's `previews/` folder. Short previews
+  recalculate timing and omit optional background music.
+- Replaced the earlier 12-second timing with balanced intervals. Each scene
+  reuses one locally illustrated cutaway. Thumbnail artwork uses the overlay
+  text without internal production directions. Future drafts get spoken
+  rhythm guidance and a reminder to preserve units.
+- Verified video 4 scene 4 using both engines, 16 seconds each, H.264/AAC
+  1080p30. The first sample thumbnail corrects the percentage-point unit in
+  the preview only. 109 tests passed and TypeScript passed.
+
+### 12-second visual beats (historical)
 
 - Added Remotion manifest visual beats capped at 12 seconds nominal duration.
   Beat transitions overlap by 12 frames, so the longest beat is 12.4 seconds;

@@ -158,6 +158,13 @@ Review the dossier and script before approval; approval only advances to
 `SCRIPT_APPROVED`. Rendering is a separate action on the Video tab, and the
 resulting local MP4 and captions can be previewed or downloaded there.
 
+Open **Settings** at `http://127.0.0.1:8765/#settings` for local tool,
+credential presence and storage checks. Restart the server after editing
+`.env`. Diagnostics do not authenticate with providers. **Back up database**
+saves a verified SQLite snapshot to `backups/` beside the database. Copy
+snapshots to separate storage to protect against drive failure. Back up
+media and configuration separately.
+
 The server binds only to loopback, uses same-origin checks for write requests,
 and does not enable CORS. Use `--port` to select another local port, or
 `--database`, `--config`, and `--output-dir` before the `dashboard` subcommand to
@@ -244,11 +251,24 @@ python -m yt_tier1_engine build --video-id $videoId
 
 The Remotion project renders a 1920×1080, 30-fps MP4 with animated dossier
 charts, scene transitions, Ken Burns motion, and SRT-synced captions. Long
-scenes are split into nominal 12-second visual beats (up to 12.4 seconds
-including crossfades), with alternating layouts and zoom direction; narration
-audio remains attached to the original scenes and is played only once. FFmpeg
-remains the default and changes its Ken Burns direction and crop focus every
-12 seconds without splitting audio.
+scenes use the same narration throughout. Both engines alternate the main
+visual and a locally illustrated takeaway every 5–8 seconds in scenes lasting
+at least 10 seconds. The images overlap for a 0.4-second dissolve. FFmpeg
+remains the default.
+
+To preview a single scene with cached narration and local visuals, run
+
+```powershell
+python -m yt_tier1_engine preview-scene --video-id 4 --scene-id 4 --seconds 16 --engine remotion
+```
+
+Use `--engine ffmpeg` for the default renderer. Omit `--seconds` for the
+entire scene. A shortened preview redistributes visual changes across the
+requested duration. Preview files go under
+`data/runs/<video-id>/previews/<engine>_<scene-id>/`. Repeating the command
+replaces the preview. It leaves the final video and approval status intact
+and requires no Gemini or speech generation calls.
+
 Existing rendered videos are not modified by this setting. Set
 `BG_MUSIC_PATH` to an owned or properly licensed local music file to add a quiet
 music bed that is reduced while narration plays. Node.js 20+ and a working

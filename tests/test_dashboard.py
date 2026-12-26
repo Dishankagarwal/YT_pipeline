@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -85,6 +86,45 @@ class DashboardTests(unittest.TestCase):
         content_type = response.headers.get("Content-Type", "")
         parsed_body = json.loads(raw_body) if "application/json" in content_type else raw_body
         return response.status, parsed_body, dict(response.headers.items())
+
+    def test_health_checks_only_local_presence_and_never_echoes_secrets(self):
+        client = self.database_path.parent / "private-client.json"
+        client.write_text("secret-value")
+        self.output_dir.mkdir()
+        (self.output_dir / "test.mp4").write_bytes(b"abc")
+        with patch.dict("os.environ", {
+            "GEMINI_API_KEY": "secret-value",
+            "YOUTUBE_CLIENT_SECRETS_PATH": str(client),
+            "YOUTUBE_TOKEN_PATH": str(client.with_suffix(".missing")),
+            "PEXELS_API_KEY": " ",
+        }):
+            status, data, _ = self._request("/api/health")
+        self.assertEqual(status, 200)
+        self.assertNotIn("secret-value", json.dumps(data))
+        self.assertNotIn(client.name, json.dumps(data))
+        self.assertTrue(data["keys"]["GEMINI_API_KEY"])
+        self.assertFalse(data["keys"]["PEXELS_API_KEY"])
+        self.assertEqual(data["oauth"], {"Desktop client": True, "Saved token": False})
+        self.assertEqual(data["storage"]["Run files"], 3)
+        self.assertIsNone(data["latest_backup"])
+
+    def test_backup_requires_local_origin_and_creates_readable_snapshot(self):
+        endpoint = "/api/actions/backup"
+        status, _, _ = self._request(endpoint, method="POST", payload={}, local_origin=False)
+        self.assertEqual(status, 403)
+        backups = self.database_path.parent / "backups"
+        self.assertFalse(backups.exists())
+        status, data, _ = self._request(endpoint, method="POST", payload={})
+        self.assertEqual(status, 201)
+        self.assertTrue(data["verified"])
+        _, health, _ = self._request("/api/health")
+        snapshot = backups / health["latest_backup"]
+        self.assertEqual(get_dashboard_video(snapshot, self.video_id),
+                         get_dashboard_video(self.database_path, self.video_id))
+        with patch("yt_tier1_engine.dashboard.sqlite3.connect", side_effect=sqlite3.Error()):
+            status, _, _ = self._request(endpoint, method="POST", payload={})
+        self.assertEqual(status, 500)
+        self.assertEqual(list(backups.iterdir()), [snapshot])
 
     def _request_bytes(
         self,

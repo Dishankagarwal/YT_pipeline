@@ -92,6 +92,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use optional faster-whisper transcription instead of script-synced captions",
     )
+    preview = commands.add_parser("preview-scene", help="Render one scene from cached media")
+    preview.add_argument("--video-id", type=int, required=True)
+    preview.add_argument("--scene-id", type=int, required=True)
+    preview.add_argument("--seconds", type=float)
+    preview.add_argument("--engine", choices=("ffmpeg", "remotion"), default="ffmpeg")
+    preview.add_argument("--output-dir", type=Path, default=Path("data/runs"))
     approve = commands.add_parser("approve-video", help="Review and approve a rendered video (Gate 2)")
     approve.add_argument("--video-id", type=int, required=True)
     approve.add_argument("--notes", default="", help="QA checklist notes")
@@ -180,6 +186,14 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output_dir,
                 port=args.port,
             )
+            return 0
+
+        if args.command == "preview-scene":
+            from yt_tier1_engine.render import preview_scene
+
+            path = preview_scene(args.database, args.video_id, args.scene_id,
+                                 args.output_dir, args.engine, args.seconds)
+            print(f"Scene preview saved to {path}")
             return 0
 
         if args.command == "build":
