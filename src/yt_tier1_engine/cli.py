@@ -103,6 +103,10 @@ def _build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--privacy", choices=("private", "unlisted"), default="private")
     upload.add_argument("--dry-run", action="store_true")
     upload.add_argument("--output-dir", type=Path, default=Path("data/runs"))
+    analytics = commands.add_parser("analytics", help="Write YouTube performance feedback")
+    analytics.add_argument("--days", type=int, default=28)
+    analytics.add_argument("--output", type=Path, default=Path("data/weekly_feedback.md"))
+    analytics.add_argument("--dry-run", action="store_true", help="Use offline sample metrics")
     return parser
 
 
@@ -115,6 +119,13 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         initialize_database(args.database)
+
+        if args.command == "analytics":
+            from yt_tier1_engine.analytics_loop import write_feedback
+
+            path = write_feedback(args.database, args.output, days=args.days, dry_run=args.dry_run)
+            print(f"{'Dry run (sample)' if args.dry_run else 'YouTube'} feedback saved to {path}")
+            return 0
 
         if args.command == "add-topic":
             title, url = validate_topic(args.title, args.url)

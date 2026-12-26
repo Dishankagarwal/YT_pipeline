@@ -68,8 +68,9 @@ const assetUrl = (path: string) => staticFile(path.replaceAll("\\", "/"));
 
 const SceneLayer: React.FC<{
   scene: TimedScene;
+  sceneIndex: number;
   selectedTitle: string;
-}> = ({scene, selectedTitle}) => {
+}> = ({scene, sceneIndex, selectedTitle}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const fadeFrames = Math.min(12, Math.floor(scene.durationInFrames / 3));
@@ -121,8 +122,10 @@ const SceneLayer: React.FC<{
         <AmbientBackdrop frame={frame} />
       ) : null}
       <AbsoluteFill style={{background: "radial-gradient(ellipse at center, transparent 38%, #020509c9 100%)"}} />
-      {scene.sceneType === "hook" ? (
+      {scene.sceneType === "hook" && sceneIndex === 0 ? (
         <HookCard scene={scene} selectedTitle={selectedTitle} frame={frame} fps={fps} />
+      ) : scene.sceneType === "hook" ? (
+        <ChapterCard scene={scene} />
       ) : null}
       {scene.sceneType === "chart" && scene.chartSpec ? (
         <ChartCard scene={scene} chart={scene.chartSpec} frame={frame} fps={fps} />
@@ -133,12 +136,21 @@ const SceneLayer: React.FC<{
       {scene.sceneType === "broll" ? (
         <BrollLabel scene={scene} layout={scene.layout} />
       ) : null}
-      {scene.sourceAttribution && scene.sceneType !== "hook" ? (
+      {scene.sourceAttribution && (scene.sceneType !== "hook" || sceneIndex > 0) ? (
         <div style={attributionStyle}>{scene.sourceAttribution}</div>
       ) : null}
     </AbsoluteFill>
   );
 };
+
+const ChapterCard: React.FC<{scene: TimedScene}> = ({scene}) => (
+  <AbsoluteFill style={{justifyContent: "center", padding: "100px 180px 190px"}}>
+    <div style={{width: 110, height: 6, background: COLORS.accent, marginBottom: 32}} />
+    <div style={{...titleStyle, fontSize: 68, maxWidth: 1400, overflowWrap: "anywhere"}}>
+      {scene.onScreenText.trim() || scene.keyTakeaway || `Chapter ${scene.sceneId}`}
+    </div>
+  </AbsoluteFill>
+);
 
 const HookCard: React.FC<{
   scene: TimedScene;
@@ -529,14 +541,14 @@ export const DocumentaryVideo: React.FC<RenderManifest> = (props) => {
   );
   return (
     <AbsoluteFill style={{backgroundColor: COLORS.background, color: COLORS.text, fontFamily: "Arial, Inter, sans-serif"}}>
-      {visualScenes.map((scene) => (
+      {visualScenes.map((scene, sceneIndex) => (
         <Sequence
           key={`visual-${scene.sceneId}-${scene.beatIndex ?? 0}`}
           from={scene.startFrame}
           durationInFrames={scene.durationInFrames}
           layout="none"
         >
-          <SceneLayer scene={scene} selectedTitle={props.selectedTitle} />
+          <SceneLayer scene={scene} sceneIndex={sceneIndex} selectedTitle={props.selectedTitle} />
         </Sequence>
       ))}
       {props.scenes.map((scene) => (

@@ -11,6 +11,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from yt_tier1_engine.analytics_loop import SAMPLE_HEADER
 from yt_tier1_engine.db import (
     get_research_dossier,
     get_researched_video_id,
@@ -26,8 +27,6 @@ from yt_tier1_engine.research import EvidenceClaim, ResearchDossier
 
 FORMAT_STYLES = ("case_study", "chronological", "comparison")
 CUSTOM_VISUAL_TYPES = {"custom_chart", "callout_card", "primary_doc"}
-TARGET_MIN_NARRATION_WORDS = 1300
-SHORT_SCRIPT_TOLERANCE_WORDS = 10
 
 
 class ThumbnailConcept(BaseModel):
@@ -261,12 +260,6 @@ def _validate_body(
 
     word_counts = [len(scene.narration.split()) for scene in body.scenes]
     total_words = sum(word_counts)
-    minimum_words = TARGET_MIN_NARRATION_WORDS - SHORT_SCRIPT_TOLERANCE_WORDS
-    if not minimum_words <= total_words <= 1600:
-        raise ValueError(
-            "Script narration must contain 1,290-1,600 words; got "
-            f"{total_words}. Drafts 1,290-1,299 words are allowed with a Gate 1 review note."
-        )
     custom_words = sum(
         word_count
         for scene, word_count in zip(body.scenes, word_counts)
@@ -311,12 +304,6 @@ def _build_script_artifact(
         if fact_check_required
         else []
     )
-    if total_words < TARGET_MIN_NARRATION_WORDS:
-        shortfall = TARGET_MIN_NARRATION_WORDS - total_words
-        review_flags.append(
-            f"Narration is {shortfall} word(s) below the 1,300-word target "
-            f"({total_words} total); confirm completeness before Gate 1 approval."
-        )
     for scene in body.scenes:
         source_urls: list[str] = []
         for fact_ref in scene.claim_refs:
@@ -382,7 +369,8 @@ def _read_feedback(path: str | Path) -> str:
     if not feedback_path.is_file():
         return ""
     try:
-        return feedback_path.read_text(encoding="utf-8")[:5000]
+        feedback = feedback_path.read_text(encoding="utf-8")[:5000]
+        return "" if feedback.startswith(SAMPLE_HEADER) else feedback
     except OSError as error:
         raise RuntimeError(
             f"Unable to read weekly feedback {feedback_path}: {error}"
@@ -497,7 +485,13 @@ def _body_prompt(
         "40-60% of narration runtime. Use custom_chart only with an available "
         "chart_dataset_ref; its chart values will be inserted from the dossier. "
         "Never invent statistics, dates, measurements, or source URLs. Write "
-        "a sharp, conversational human tech/business explainer: plain English, "
+        "an open-loop documentary. Pace corporate decisions, AI breakthroughs "
+        "and tech failures like a thriller without exaggerating the evidence. "
+        "Make it clear who could lose what in the first 15 seconds. End each "
+        "nonfinal act with one specific unanswered question. Pay it off early "
+        "in the next act with a sourced fact, then show how that answer raises "
+        "the next stakes. Close the opening question in the final act. "
+        "Keep sentences short and natural when spoken aloud. Use plain English, "
         "short punchy sentences, active voice, and clear analogies. Avoid "
         "academic or textbook phrasing, including 'structural departure', "
         "'empirical benchmarking', 'conventional environments', and 'evaluate "

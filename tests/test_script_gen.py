@@ -308,18 +308,23 @@ class ScriptGenerationTests(unittest.TestCase):
         body_prompt = client.models.generate_content.call_args_list[1].kwargs["contents"]
         self.assertIn("or repeat it near individual claims", body_prompt.casefold())
         self.assertIn("first 15 seconds must open on concrete tension", body_prompt)
+        self.assertIn("open-loop documentary", body_prompt)
+        self.assertIn("Pay it off early in the next act", body_prompt)
         self.assertIn("do not repeat caveat wording across consecutive scenes", body_prompt)
         self.assertIn("2-4 plain search keywords", body_prompt)
         self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
 
     @patch("yt_tier1_engine.script_gen.genai.Client")
-    def test_script_ten_words_below_target_is_saved_with_gate_one_review_note(
+    def test_short_script_is_saved_for_gate_one_without_word_count_rejection(
         self, client_factory
     ) -> None:
         client = client_factory.return_value
         body = body_payload(self.hook)
+        body["scenes"][0]["narration"] = self.hook
+        for scene, word_count in zip(body["scenes"][1:5], (96, 96, 95, 95)):
+            scene["narration"] = " ".join(scene["narration"].split()[:word_count])
         body["scenes"][-1]["narration"] = " ".join(
-            body["scenes"][-1]["narration"].split()[:30]
+            body["scenes"][-1]["narration"].split()[:132]
         )
         client.models.generate_content.side_effect = [
             SimpleNamespace(text=json.dumps(package_payload(self.hook))),
@@ -335,8 +340,8 @@ class ScriptGenerationTests(unittest.TestCase):
         )
 
         artifact = json.loads(script_path.read_text(encoding="utf-8"))
-        self.assertEqual(artifact["narration_word_count"], 1290)
-        self.assertTrue(any("10 word(s) below" in flag for flag in artifact["review_flags"]))
+        self.assertEqual(artifact["narration_word_count"], 1154)
+        self.assertFalse(any("word(s) below" in flag for flag in artifact["review_flags"]))
         self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
 
     @patch("yt_tier1_engine.script_gen.genai.Client")

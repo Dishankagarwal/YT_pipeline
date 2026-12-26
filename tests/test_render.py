@@ -20,6 +20,7 @@ from yt_tier1_engine.db import (
 )
 from yt_tier1_engine.render import (
     _concat_segments,
+    _normalize_remotion_audio,
     _render_engine,
     _require_tts_credentials,
     _zoompan_filter,
@@ -71,6 +72,45 @@ def _script_json() -> str:
 
 
 class RenderWorkflowTests(unittest.TestCase):
+    def test_final_mix_normalization_for_both_engines(self):
+        target = self.root / "final.mp4"
+        target.write_bytes(b"input")
+        with patch("yt_tier1_engine.render._run") as run:
+            _concat_segments([self.root / "scene_1.mp4"], self.root, target)
+            run.side_effect = lambda command: Path(command[-1]).write_bytes(b"normalized")
+            _normalize_remotion_audio(target)
+        for invocation in run.call_args_list:
+            command = invocation.args[0]
+            self.assertEqual(command[command.index("-af") + 1], "loudnorm=I=-14:TP=-1.5:LRA=11")
+        self.assertEqual(command[command.index("-c:v") + 1], "copy")
+        self.assertEqual(target.read_bytes(), b"normalized")
+
+    def test_only_first_visual_uses_hook_card(self):
+        project = Path(__file__).parents[1] / "remotion"
+        if not shutil.which("node") or not (project / "node_modules/typescript").exists():
+            self.skipTest("Requires the local Remotion dependencies")
+        # Evaluate the actual component tree with a fixed frame and no browser.
+        script = """
+        const ts = require('typescript');
+        const source = require('fs').readFileSync('src/DocumentaryVideo.tsx', 'utf8');
+        const {outputText} = ts.transpileModule(source, {compilerOptions: {
+          jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022
+        }});
+        const api = {};
+        const remotion = {AbsoluteFill:'div', Sequence:'section', Audio:'audio',
+          useCurrentFrame:()=>10, useVideoConfig:()=>({fps:30}), interpolate:()=>1};
+        new Function('require','exports',outputText)(id=>id==='remotion'?remotion:require(id),api);
+        const scene = {sceneType:'hook', sceneId:1, durationInFrames:120, onScreenText:'A new lead'};
+        const beats = [scene, {...scene,beatIndex:1}, {...scene,sceneId:2}];
+        const tree = api.DocumentaryVideo({visualBeats:beats,scenes:[],captions:[]});
+        const cards = tree.props.children[0].map(sequence=>{
+          const layer = sequence.props.children;
+          return layer.type(layer.props).props.children.find(child=>child?.type?.name?.endsWith('Card')).type.name;
+        });
+        require('assert').deepStrictEqual(cards,['HookCard','ChapterCard','ChapterCard']);
+        """
+        subprocess.run(["node", "-e", script], cwd=project, check=True)
+
     def setUp(self) -> None:
         provider_environment = patch.dict("os.environ", {"TTS_PROVIDER": "mock"})
         provider_environment.start()
@@ -539,6 +579,7 @@ class RenderWorkflowTests(unittest.TestCase):
             patch("yt_tier1_engine.render.generate_scene_audio", return_value=[audio]),
             patch("yt_tier1_engine.render._probe_duration", return_value=2.0),
             patch("yt_tier1_engine.render.subprocess.run", side_effect=fake_subprocess_run) as subprocess_mock,
+            patch("yt_tier1_engine.render._normalize_remotion_audio") as normalize,
             patch("yt_tier1_engine.render._verify_outputs") as verify_mock,
             patch("yt_tier1_engine.render.render_scene_segment") as ffmpeg_scene_mock,
             patch("yt_tier1_engine.render._concat_segments") as ffmpeg_concat_mock,
@@ -555,6 +596,7 @@ class RenderWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(subprocess_mock.call_count, 1)
         self.assertIn("remotion", subprocess_mock.call_args.args[0])
+        normalize.assert_called_once_with(self.run_dir / "final.mp4")
         verify_mock.assert_called_once()
         ffmpeg_scene_mock.assert_not_called()
         ffmpeg_concat_mock.assert_not_called()

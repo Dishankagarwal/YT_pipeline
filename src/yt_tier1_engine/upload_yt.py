@@ -105,15 +105,23 @@ def build_upload_plan(
     )
 
 
-def _credentials(client_path: Path, token_path: Path) -> Any:
+def _credentials(client_path: Path, token_path: Path, *, analytics: bool = False) -> Any:
     try:
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError as error:
         raise RuntimeError("Install YouTube support with: pip install .[youtube]") from error
-    scopes = ["https://www.googleapis.com/auth/youtube.upload"]
-    credentials = Credentials.from_authorized_user_file(str(token_path), scopes) if token_path.exists() else None
+    prefix = "https://www.googleapis.com/auth/"
+    scopes = ([prefix + "yt-analytics.readonly", prefix + "youtube.readonly"]
+              if analytics else [prefix + "youtube.upload"])
+    credentials = None
+    if token_path.is_file():
+        # Read the actual cached grant before asking for any additional access.
+        credentials = Credentials.from_authorized_user_file(str(token_path))
+        if not credentials.has_scopes(scopes):
+            scopes = sorted(set(scopes).union(credentials.scopes or []))
+            credentials = None
     if credentials and credentials.expired and credentials.refresh_token:
         credentials.refresh(Request())
     if not credentials or not credentials.valid:
@@ -121,9 +129,17 @@ def _credentials(client_path: Path, token_path: Path) -> Any:
             raise FileNotFoundError(f"YouTube OAuth client secrets not found: {client_path}")
         flow = InstalledAppFlow.from_client_secrets_file(str(client_path), scopes)
         credentials = flow.run_local_server(port=0)
+        if credentials.granted_scopes and not set(scopes).issubset(credentials.granted_scopes):
+            raise RuntimeError("YouTube authorization did not grant all requested permissions.")
     token_path.parent.mkdir(parents=True, exist_ok=True)
     token_path.write_text(credentials.to_json(), encoding="utf-8")
     return credentials
+
+
+def youtube_credentials(*, analytics: bool = False) -> Any:
+    client_path = Path(os.getenv("YOUTUBE_CLIENT_SECRETS_PATH") or "data/youtube_client_secrets.json")
+    token_path = Path(os.getenv("YOUTUBE_TOKEN_PATH") or "data/youtube_token.json")
+    return _credentials(client_path, token_path, analytics=analytics)
 
 
 def upload_video(
@@ -137,9 +153,7 @@ def upload_video(
     plan = build_upload_plan(database_path, video_id, output_dir=output_dir, privacy=privacy)
     if dry_run:
         return plan
-    client_path = Path(os.environ.get("YOUTUBE_CLIENT_SECRETS_PATH", "data/youtube_client_secrets.json"))
-    token_path = Path(os.environ.get("YOUTUBE_TOKEN_PATH", "data/youtube_token.json"))
-    credentials = _credentials(client_path, token_path)
+    credentials = youtube_credentials()
     try:
         from googleapiclient.discovery import build
         from googleapiclient.http import MediaFileUpload

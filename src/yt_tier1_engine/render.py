@@ -27,6 +27,7 @@ from yt_tier1_engine.visuals import (
 )
 
 FPS = 30
+LOUDNORM = "loudnorm=I=-14:TP=-1.5:LRA=11"
 REMOTION_TRANSITION_FRAMES = 12
 REMOTION_MAX_VISUAL_BEAT_SECONDS = 12
 
@@ -299,6 +300,8 @@ def _concat_segments(segments: list[Path], run_dir: Path, output_path: Path) -> 
         "30",
         "-pix_fmt",
         "yuv420p",
+        "-af",
+        LOUDNORM,
         "-c:a",
         "aac",
         "-b:a",
@@ -734,6 +737,20 @@ def render_with_remotion(
     return output_path
 
 
+def _normalize_remotion_audio(path: Path) -> None:
+    """Normalize the complete mix while copying the encoded video unchanged."""
+    normalized = path.with_suffix(".normalized.mp4")
+    try:
+        _run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+            "-c:v", "copy", "-af", LOUDNORM, "-c:a", "aac", "-b:a", "192k",
+            "-ar", "48000", "-movflags", "+faststart", "-y", str(normalized),
+        ])
+        normalized.replace(path)
+    finally:
+        normalized.unlink(missing_ok=True)
+
+
 def _verify_final_video(path: Path) -> None:
     if not path.is_file() or path.stat().st_size < 1024:
         raise RuntimeError("Final MP4 is missing or unexpectedly small.")
@@ -909,7 +926,8 @@ def build_approved_video(
             public_dir=public_dir,
             output_path=final_video,
         )
-        report(89, "Remotion render finished; checking outputs")
+        report(89, "Normalizing the final audio mix")
+        _normalize_remotion_audio(final_video)
     else:
         segments_directory = run_directory / "segments"
         segments: list[Path] = []

@@ -19,7 +19,7 @@ The initial foundation includes:
   dossier/script review.
 - A local test suite with mocked APIs and no live service calls.
 
-Automated quality checks, uploads, and analytics are not implemented yet.
+The CLI supports Gate 2 approval, private or unlisted uploads, and analytics feedback.
 Research dossiers and script packages still require human review before any paid
 production. Do not put API keys, OAuth tokens, or generated media in Git.
 
@@ -102,9 +102,9 @@ python -m yt_tier1_engine draft --video-id 1 --allow-uncorroborated
 
 `draft` requires a saved `RESEARCHED` dossier and `GEMINI_API_KEY`. It runs a
 packaging pass first (three title options, three thumbnail concepts, and a
-75–90-word hook), then a body pass targeting 1,300–1,600 words. A script that is
-up to 10 words below target is saved with a Gate 1 review note instead of
-failing generation; shorter drafts still fail validation. Scene claim
+75–90-word hook), then a body pass targeting 1,300–1,600 words. Word count is
+informational and shown during Gate 1 review; any non-empty narration can be
+approved by a human if its script checks pass. Scene claim
 references and source URLs are derived from the dossier; chart specifications
 are copied from its verified datasets. The format rotates among case-study,
 chronological, and comparison styles. Optional `data/weekly_feedback.md` informs
@@ -118,6 +118,30 @@ require `--allow-uncorroborated`. A dossier with no corroborated facts may
 proceed automatically, but the saved package sets `fact_check_required` and
 adds a Gate 1 review warning. The dashboard enables this option with a visible
 single-source warning; fact-check the script before approval.
+
+## Weekly YouTube feedback
+
+Preview the report offline with fictional metrics in a separate file.
+
+```powershell
+python -m yt_tier1_engine analytics --days 28 --dry-run --output data/weekly_feedback.sample.md
+```
+
+For live reports, enable the YouTube Analytics API and YouTube Data API v3
+in the OAuth project. Use the uploader's local desktop client and token paths
+(`YOUTUBE_CLIENT_SECRETS_PATH` and `YOUTUBE_TOKEN_PATH`). The first analytics
+request may prompt for YouTube and Analytics read access.
+
+```powershell
+python -m pip install -e ".[youtube]"
+python -m yt_tier1_engine analytics --days 28
+```
+
+The report covers the requested calendar days through yesterday for SQLite
+videos marked `UPLOADED`. It ranks average percentage viewed and identifies
+the largest drop between reported retention points. Both modes replace the
+chosen output file (default `data/weekly_feedback.md`). Script generation
+ignores sample reports. Reporting leaves the videos available for future runs.
 
 ## Local dashboard
 

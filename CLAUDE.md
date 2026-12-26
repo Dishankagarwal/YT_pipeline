@@ -77,9 +77,10 @@ approval, or revenue.
 - Script prompts require a concrete opening hook, conversational active-voice
   narration, at most one natural spoken caveat for uncorroborated dossiers,
   3-8 word on-screen headlines, concise takeaways, and 2-4 word stock-search
-  keywords. The body targets 1,300-1,600 words; drafts 1,290-1,299 words are
-  saved with a Gate 1 shortfall note rather than rejected. These prompts are
-  currently inline in `script_gen.py`.
+  keywords. The body prompt targets 1,300-1,600 words, but word count is not a
+  validation gate; non-empty narration is shown to the human reviewer, who
+  decides whether it is complete. These prompts are currently inline in
+  `script_gen.py`.
 - A local Python-served dashboard presents Discover, Research, Script, and
   Video as sequential tabs, with a shield popover for connection readiness and
   recent activity retained below the active stage.
@@ -132,8 +133,8 @@ approval, or revenue.
 - Missing B-roll/callout assets use a subtle animated grid-and-glow background;
   chart labels are centered/wrapped for one- and many-point charts, value units
   remain visible, and source attribution sits at the upper-right.
-- Automated quality checks beyond output validation, uploads, and analytics are
-  not implemented yet.
+- Gate 2 approval and optional YouTube uploads precede weekly analytics.
+  Run `analytics --days 28` to refresh `data/weekly_feedback.md` for future drafts.
 
 ## Development and validation
 
@@ -161,6 +162,15 @@ files.
 - Do not commit or push changes unless the user asks.
 
 ## Work log
+
+### 2026-12-26 — Analytics and retention
+
+- Added per-upload YouTube Analytics reports with geography, retention curves
+  and three suggested changes. Offline examples are excluded from draft prompts.
+- Body prompts connect questions and payoffs across acts. Only the first visual
+  beat can show the opening pills. Both engines target -14 LUFS on the final mix.
+- Validation passed with 107 pytest tests, Remotion TypeScript and an offline
+  sample report. Live YouTube OAuth and channel data were not exercised.
 
 ### 2026-12-21 — Manual topic queue
 
@@ -568,3 +578,12 @@ files.
   shortfalls and scripts over 1,600 words remain validation errors.
 - No extra Gemini request is made to pad a short draft; Gate 1 approval is the
   human decision to accept the final script as written.
+
+### 2026-12-26 — Remove script word-count gate
+
+- Removed the hard narration word-count minimum and maximum. Any non-empty
+  narration that passes scene, citation, and visual-ratio checks can be saved
+  for Gate 1; the human reviewer sees the actual word count and decides whether
+  to approve it.
+- Updated the short-script regression case to verify a 1,154-word draft saves
+  without a word-count warning or another Gemini request.

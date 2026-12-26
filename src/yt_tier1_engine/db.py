@@ -871,6 +871,14 @@ def approve_rendered_video(
         raise ValueError(f"Only RENDERED videos can be approved; video #{video_id} is {row['status']}.")
 
 
+def uploaded_videos(database_path: str | Path) -> list[tuple[int, str]]:
+    with _connect(database_path) as connection:
+        rows = connection.execute(
+            "SELECT id, youtube_video_id FROM videos WHERE status = 'UPLOADED' ORDER BY id"
+        )
+        return [(row["id"], row["youtube_video_id"] or "") for row in rows]
+
+
 def get_upload_record(database_path: str | Path, video_id: int) -> dict[str, object] | None:
     with _connect(database_path) as connection:
         row = connection.execute(
