@@ -426,7 +426,10 @@ def research_video(
                 ]
             direct_response, _used_model = generate_content_with_fallback(
                 client,
-                model_chain=("gemini-2.5-flash",),
+                model_chain=configured_model_chain(
+                    config["models"].get("direct_research", "gemini-2.5-flash"),
+                    task="direct_research",
+                ),
                 contents=_direct_source_research_prompt(
                     topic,
                     extracted_sources,

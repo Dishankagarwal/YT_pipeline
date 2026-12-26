@@ -61,7 +61,7 @@ approval, or revenue.
 - Research first uses Gemini Google Search grounding with bounded quota retries
   and configured model failover. If grounding quota is exhausted, it extracts the
   topic's primary source with browser headers and trafilatura, then retries
-  dossier generation with `gemini-2.5-flash` without search tools. If that URL is
+  dossier generation using `models.direct_research` without search tools. If that URL is
   blocked, an RSS title/summary-only draft is permitted and all evidence is
   marked uncorroborated with the exact manual-fact-check uncertainty flag.
 - Pydantic validates claim-level source/corroboration/uncertainty fields locally.
@@ -529,6 +529,32 @@ files.
   verified a 10-point `$B` chart, visible wrapped labels, and ambient backdrops
   for asset-free callout/B-roll scenes. One existing pytest plugin deprecation
   warning remains.
+
+### 2026-12-27 — Gate 2 upload preview
+
+- YouTube accepted thumbnail 1 for the existing private video 7 after
+  verification. No duplicate upload. Audience and description stayed unchanged.
+- Gate 2 records audience and thumbnail choice. Local checks preview metadata
+  and derive chapters from matching SRT cues. New packaging requests include
+  an optional viewer-facing intro. Google Search 429 errors now advance
+  through the four models once each. Other tasks retain their retry policy.
+- Verified desktop and mobile Gate 2 controls, ten chapter starts on video 7,
+  and the Python suite. No extra live Gemini generation was required.
+
+### 2026-12-26 — Private end-to-end test for video 7
+
+- Discovery succeeded. Search grounding exhausted all four model quotas and
+  the direct-source fallback returned 503. A run-local recovery used three
+  separately extracted articles, Gemini Flash Lite and editorial revisions.
+  The normal validators and both human approvals ran. No global model settings
+  changed. All five stock scenes used locally generated fallback cards.
+- Kokoro and FFmpeg produced a 207-second video with 58 caption cues. The
+  private upload succeeded. YouTube rejected custom thumbnails with HTTP
+  403. Reconciled the existing upload in SQLite, attached English captions,
+  verified the disclosure in the write response, and ran live analytics.
+- Uploader now records the remote ID before attempting optional attachments,
+  logs individual attachment failures, and avoids duplicate generated source
+  lists. CLI prints the Studio link using just the video ID.
 
 ### 2026-12-26 — Local Gemini accounting and backups
 

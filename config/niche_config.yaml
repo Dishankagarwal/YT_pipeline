@@ -50,6 +50,9 @@ feeds:
 
 models:
   # Ordered primary-to-fallback chains; quota errors advance to the next model.
+  direct_research:
+    - "gemini-3.5-flash-lite"
+    - "gemini-3.1-flash-lite"
   scoring:
     - "gemini-3.5-flash-lite"
     - "gemini-3.1-flash-lite"

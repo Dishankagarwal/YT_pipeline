@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass
@@ -37,10 +38,46 @@ class UploadPlan:
     metadata: UploadMetadata
     contains_synthetic_media: bool
     privacy: str
+    made_for_kids: bool | None = None
+    warnings: tuple[str, ...] = ()
 
 
 def _nonempty(path: Path | None) -> bool:
     return path is not None and path.is_file() and path.stat().st_size > 0
+
+
+def _chapters(scenes: list[dict], captions: Path) -> list[str]:
+    """Use exact scene starts from script-aligned captions, never guessed timings."""
+    if len(scenes) < 3 or not _nonempty(captions):
+        return []
+    from yt_tier1_engine.render import _read_srt_captions
+
+    cues = _read_srt_captions(captions, fps=1000)
+    if not cues:
+        return []
+    starts = []
+    index = 0
+    for scene in scenes:
+        words = scene.get("narration", "").split()
+        if not words or index >= len(cues):
+            return []
+        second = cues[index]["startFrame"] // 1000
+        spoken = []
+        while len(spoken) < len(words) and index < len(cues):
+            spoken.extend(cues[index]["text"].split())
+            index += 1
+        if spoken != words:
+            return []
+        title = " ".join((scene.get("on_screen_text") or "").split())
+        if title and (not starts or second - starts[-1][0] >= 10):
+            starts.append((second, title))
+    if index != len(cues) or not starts or starts[0][0] != 0:
+        return []
+    if cues[-1]["endFrame"] // 1000 - starts[-1][0] < 10:
+        starts.pop()
+    if len(starts) < 3:
+        return []
+    return [f"{s // 60:02}:{s % 60:02} {title}" for s, title in starts]
 
 
 def build_upload_plan(
@@ -55,9 +92,15 @@ def build_upload_plan(
     video = get_dashboard_video(database_path, video_id)
     if video is None:
         raise LookupError(f"Video #{video_id} was not found.")
-    record = get_upload_record(database_path, video_id)
     if video.status != "QA_APPROVED":
         raise ValueError(f"Upload requires QA_APPROVED status; video #{video_id} is {video.status}.")
+    return _prepare_metadata(database_path, video_id, output_dir, privacy, video.topic_title)
+
+
+def _prepare_metadata(
+    database_path: str | Path, video_id: int, output_dir: str | Path, privacy: str, topic_title: str
+) -> UploadPlan:
+    record = get_upload_record(database_path, video_id) or {}
     run_dir = Path(output_dir) / str(video_id)
     final_video = run_dir / "final.mp4"
     if not _nonempty(final_video):
@@ -68,10 +111,18 @@ def build_upload_plan(
     script = json.loads(script_json)
     dossier_json = get_research_dossier(database_path, video_id)
     dossier = json.loads(dossier_json) if dossier_json else {}
-    title = str(script.get("selected_title") or video.topic_title).strip()
+    title = str(script.get("selected_title") or topic_title).strip()
+    if not title or len(title) > 100 or any(c in title for c in "<>\r\n"):
+        raise ValueError("YouTube title must be one line of 1–100 characters without angle brackets.")
     description = str(script.get("description") or "").strip()
+    # ScriptArtifact already includes a bulleted source list. Merge it with
+    # the dossier once, preserving custom descriptions and their formatting.
+    script_urls = script.get("source_urls") or []
+    if script_urls:
+        generated_sources = "\n\nSources:\n" + "\n".join(f"- {url}" for url in script_urls)
+        description = description.removesuffix(generated_sources).rstrip()
     source_urls = list(dict.fromkeys(
-        [*(script.get("source_urls") or []), *(dossier.get("source_urls") or [])]
+        [*script_urls, *(dossier.get("source_urls") or [])]
     ))
     licenses = get_asset_licenses(database_path, video_id)
     credits = []
@@ -86,23 +137,49 @@ def build_upload_plan(
             parts.append(item.license_url)
         credits.append(" | ".join(parts))
     sections = [description] if description else []
+    warnings = []
+    captions = run_dir / "captions.srt"
+    chapters = _chapters(script.get("scenes") or [], captions)
+    if chapters:
+        sections.append("Chapters\n" + "\n".join(chapters))
+    elif not _nonempty(captions):
+        warnings.append("No English caption file. Chapters omitted.")
+    else:
+        warnings.append("No matching scene timings for automatic chapters.")
     if source_urls:
         sections.append("Sources:\n" + "\n".join(source_urls))
     if credits:
         sections.append("Media attributions:\n" + "\n".join(credits))
-    thumbnail = next((path for path in sorted(run_dir.glob("thumbnail*")) if _nonempty(path)), None)
-    captions = run_dir / "captions.srt"
+    text = "\n\n".join(sections)
+    if len(text.encode("utf-8")) > 5000 or any(c in text for c in "<>"):
+        raise ValueError("Description must fit 5,000 UTF-8 bytes without angle brackets. Review credits and chapters.")
+    selected = record.get("thumbnail_index")
+    if selected is not None:
+        thumbnail = run_dir / f"thumbnail_{selected}.png"
+        if not _nonempty(thumbnail):
+            raise ValueError("The approved thumbnail is missing or empty.")
+    else:
+        thumbnail = next((path for path in sorted(run_dir.glob("thumbnail*")) if _nonempty(path)), None)
+    if not thumbnail:
+        warnings.append("No custom thumbnail available.")
+    elif thumbnail.stat().st_size > 2 * 1024 * 1024:
+        raise ValueError("Selected thumbnail exceeds 2 MB.")
+    audience = record.get("made_for_kids")
+    if audience is None:
+        warnings.append("Audience unset. Choose the audience at Gate 2 or in YouTube Studio.")
     return UploadPlan(
         video_path=final_video,
         thumbnail_path=thumbnail,
         captions_path=captions if _nonempty(captions) else None,
         metadata=UploadMetadata(
-            title=title[:100],
-            description="\n\n".join(sections)[:5000],
+            title=title,
+            description=text,
             tags=["science", "technology", "documentary"],
         ),
         contains_synthetic_media=bool(record and record["synthetic_disclosure"]),
         privacy=privacy,
+        made_for_kids=None if audience is None else bool(audience),
+        warnings=tuple(warnings),
     )
 
 
@@ -233,6 +310,8 @@ def upload_video(
             "containsSyntheticMedia": plan.contains_synthetic_media,
         },
     }
+    if plan.made_for_kids is not None:
+        body["status"]["selfDeclaredMadeForKids"] = plan.made_for_kids
     response = service.videos().insert(
         part="snippet,status", body=body,
         media_body=MediaFileUpload(str(plan.video_path), chunksize=8 * 1024 * 1024, resumable=True),
@@ -240,15 +319,28 @@ def upload_video(
     youtube_id = response.get("id")
     if not youtube_id:
         raise RuntimeError("YouTube upload response did not include a video ID.")
-    if plan.thumbnail_path:
-        service.thumbnails().set(
-            videoId=youtube_id,
-            media_body=MediaFileUpload(str(plan.thumbnail_path)),
-        ).execute()
-    if plan.captions_path:
-        service.captions().insert(
-            part="snippet",
-            body={"snippet": {"videoId": youtube_id, "language": "en", "name": "English", "isDraft": False}},
-            media_body=MediaFileUpload(str(plan.captions_path), mimetype="application/octet-stream"),
-        ).execute()
-    return record_uploaded_video(database_path, video_id, str(youtube_id))
+    # The remote video exists even if YouTube rejects an optional attachment.
+    # Persist its identity before any further requests so retries cannot duplicate it.
+    url = record_uploaded_video(database_path, video_id, str(youtube_id))
+    for name, path in (("thumbnail", plan.thumbnail_path), ("captions", plan.captions_path)):
+        if not path:
+            continue
+        try:
+            if name == "thumbnail":
+                service.thumbnails().set(
+                    videoId=youtube_id, media_body=MediaFileUpload(str(path)),
+                ).execute()
+            else:
+                service.captions().insert(
+                    part="snippet",
+                    body={"snippet": {"videoId": youtube_id, "language": "en", "name": "English", "isDraft": False}},
+                    media_body=MediaFileUpload(str(path), mimetype="application/octet-stream"),
+                ).execute()
+        except Exception as error:
+            status = getattr(getattr(error, "resp", None), "status", None)
+            reason = f"HTTP {status}" if status else type(error).__name__
+            logging.getLogger(__name__).warning(
+                "Video %s uploaded. Could not attach %s (%s). Check YouTube Studio "
+                "for this video before retrying the attachment.", youtube_id, name, reason,
+            )
+    return url

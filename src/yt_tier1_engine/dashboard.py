@@ -37,7 +37,7 @@ from yt_tier1_engine.db import (
 from yt_tier1_engine.ingest import IngestResult, ingest_topics
 from yt_tier1_engine.research import research_video
 from yt_tier1_engine.script_gen import generate_script
-from yt_tier1_engine.upload_yt import youtube_credential_paths
+from yt_tier1_engine.upload_yt import _prepare_metadata, youtube_credential_paths
 from yt_tier1_engine.usage import set_daily_limit, usage_summary
 from yt_tier1_engine.validation import validate_topic
 
@@ -332,8 +332,27 @@ def _video_detail(state: DashboardState, video_id: int) -> dict[str, Any] | None
     script_json = get_script_package(state.database_path, video_id)
     video_path = _rendered_media_path(state, video_id, "final.mp4")
     captions_path = _rendered_media_path(state, video_id, "captions.srt")
+    preview = None
+    thumbnails = []
+    if video.status in {"RENDERED", "QA_APPROVED"}:
+        for index in (1, 2, 3):
+            name = f"thumbnail_{index}.png"
+            path = _rendered_media_path(state, video_id, name)
+            if path and _nonempty(path):
+                thumbnails.append({"index": index, "url": f"/media/{video_id}/{name}"})
+        try:
+            plan = _prepare_metadata(state.database_path, video_id, state.output_dir, "private", video.topic_title)
+            preview = {
+                "title": plan.metadata.title, "description": plan.metadata.description,
+                "warnings": list(plan.warnings), "made_for_kids": plan.made_for_kids,
+                "thumbnail": plan.thumbnail_path.name if plan.thumbnail_path else None,
+            }
+        except (ValueError, OSError, RuntimeError) as error:
+            preview = {"error": str(error)}
     return {
         **video._asdict(),
+        "upload_preview": preview,
+        "thumbnails": thumbnails,
         "dossier": None if dossier_json is None else json.loads(dossier_json),
         "script": None if script_json is None else json.loads(script_json),
         "video_url": (
@@ -354,7 +373,7 @@ def _video_detail(state: DashboardState, video_id: int) -> dict[str, Any] | None
 
 
 def _rendered_media_path(state: DashboardState, video_id: int, filename: str) -> Path | None:
-    allowed_files = {"final.mp4", "captions.srt"}
+    allowed_files = {"final.mp4", "captions.srt", "thumbnail_1.png", "thumbnail_2.png", "thumbnail_3.png"}
     if filename not in allowed_files:
         return None
     video = get_dashboard_video(state.database_path, video_id)
@@ -436,7 +455,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 self._send_json(200, {"jobs": self.state.jobs.list()})
                 return
-            media_match = re.fullmatch(r"/media/(\d+)/(final\.mp4|captions\.srt)", path)
+            media_match = re.fullmatch(r"/media/(\d+)/(final\.mp4|captions\.srt|thumbnail_[123]\.png)", path)
             if media_match:
                 media_path = _rendered_media_path(
                     self.state,
@@ -491,11 +510,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             end = min(end, size - 1)
             status = 206
 
-        content_type = (
-            "video/mp4"
-            if media_path.name == "final.mp4"
-            else "application/x-subrip; charset=utf-8"
-        )
+        content_type = {".mp4": "video/mp4", ".png": "image/png", ".srt": "application/x-subrip; charset=utf-8"}[media_path.suffix]
         length = max(end - start + 1, 0)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -720,11 +735,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         return
                     notes = payload.get("notes", "")
                     disclosure = payload.get("synthetic_disclosure", False)
+                    index = payload.get("thumbnail_index")
+                    if index is not None:
+                        if type(index) is not int or index not in (1, 2, 3):
+                            raise ValueError("Select thumbnail 1, 2 or 3.")
+                        selected = _rendered_media_path(self.state, video_id, f"thumbnail_{index}.png")
+                        if not selected or not _nonempty(selected):
+                            raise ValueError("Selected thumbnail is missing or empty.")
                     if not isinstance(notes, str) or not isinstance(disclosure, bool):
                         raise ValueError("QA notes must be text and synthetic_disclosure must be boolean.")
                     approve_rendered_video(
                         self.state.database_path, video_id, notes=notes,
                         synthetic_disclosure=disclosure,
+                        made_for_kids=payload.get("made_for_kids"), thumbnail_index=index,
                     )
                     self._send_json(200, {"video_id": video_id, "status": "QA_APPROVED"})
                     return

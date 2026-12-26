@@ -102,6 +102,8 @@ def _build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--video-id", type=int, required=True)
     approve.add_argument("--notes", default="", help="QA checklist notes")
     approve.add_argument("--synthetic-disclosure", choices=("yes", "no"), default="no")
+    approve.add_argument("--made-for-kids", choices=("yes", "no"))
+    approve.add_argument("--thumbnail", type=int, choices=(1, 2, 3))
     approve.add_argument("--output-dir", type=Path, default=Path("data/runs"))
 
     commands.add_parser("youtube-connect", help="Authorize read-only analytics and check your YouTube channel")
@@ -221,9 +223,15 @@ def main(argv: list[str] | None = None) -> int:
             final_video = args.output_dir / str(args.video_id) / "final.mp4"
             if not final_video.is_file() or final_video.stat().st_size <= 0:
                 raise ValueError(f"Rendered video is missing or empty: {final_video}")
+            if args.thumbnail:
+                selected = final_video.parent / f"thumbnail_{args.thumbnail}.png"
+                if not selected.is_file() or selected.stat().st_size == 0:
+                    raise ValueError("Selected thumbnail is missing or empty.")
             approved_at = approve_rendered_video(
                 args.database, args.video_id, notes=args.notes,
                 synthetic_disclosure=args.synthetic_disclosure == "yes",
+                made_for_kids=None if args.made_for_kids is None else args.made_for_kids == "yes",
+                thumbnail_index=args.thumbnail,
             )
             print(f"Video #{args.video_id} approved for QA at {approved_at}.")
             return 0
@@ -241,10 +249,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Description:\n{result.metadata.description}")
                 print(f"Privacy: {result.privacy}")
                 print(f"Synthetic media: {result.contains_synthetic_media}")
+                print(f"Made for kids: {result.made_for_kids}")
+                for warning in result.warnings:
+                    print(f"Warning: {warning}")
                 print(f"Thumbnail: {result.thumbnail_path or 'none'}")
                 print(f"Captions: {result.captions_path or 'none'}")
             else:
-                print(f"YouTube Studio: https://studio.youtube.com/video/{result}/edit")
+                youtube_id = result.removeprefix("https://www.youtube.com/watch?v=")
+                print(f"YouTube Studio: https://studio.youtube.com/video/{youtube_id}/edit")
             return 0
 
         videos = list_videos(args.database)

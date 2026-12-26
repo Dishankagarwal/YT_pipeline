@@ -76,6 +76,10 @@ def generate_content_with_fallback(
                 retry_limit = (
                     MAX_RATE_LIMIT_RETRIES if quota_error else MAX_UNAVAILABLE_RETRIES
                 )
+                # Don't spend four identical requests per model on a shared
+                # Search quota. A single configured model still gets a retry.
+                if quota_error and config.tools and task == "grounded research":
+                    retry_limit = 0 if len(model_chain) > 1 else 1
                 if retry_index < retry_limit:
                     delay = 2**retry_index
                     logger.warning(
@@ -91,6 +95,8 @@ def generate_content_with_fallback(
                     continue
                 if model_index + 1 < len(model_chain):
                     next_model = model_chain[model_index + 1]
+                    if retry_limit == 0:
+                        time.sleep(1)
                     logger.warning(
                         "Gemini model %s failed with %s; switching %s to %s.",
                         model,

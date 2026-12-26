@@ -108,6 +108,12 @@ a { color: inherit; }
 .limit-controls input { min-width: 0; flex: 1; }
 .usage-breakdown { margin-top: 14px; }
 .usage-breakdown summary { color: var(--accent); cursor: pointer; }
+.upload-copy { white-space: pre-wrap; overflow-wrap: anywhere; }
+.thumbnail-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 10px; margin-bottom: 18px; }
+.thumbnail-choices label { padding: 6px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; font-size: 13px; }
+.thumbnail-choices label:has(:checked) { border-color: var(--accent); color: var(--accent); }
+.thumbnail-choices img { display: block; width: 100%; border-radius: 6px; margin-bottom: 8px; }
+.thumbnail-choices input { accent-color: var(--accent); }
 #health-backup { margin-top: 12px; }
 @media (max-width: 480px) {
   .topbar .brand-name { display: none; }

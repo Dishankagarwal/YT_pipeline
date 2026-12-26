@@ -289,6 +289,31 @@ class DashboardTests(unittest.TestCase):
         )
         build_mock.assert_called_once()
 
+    def test_review_preview_and_thumbnail_selection(self):
+        from yt_tier1_engine.db import get_upload_record, save_research_dossier, save_script_package
+        save_research_dossier(self.database_path, self.video_id, '{"source_urls":[]}')
+        save_script_package(self.database_path, self.video_id, '{"selected_title":"Camera tradeoffs"}')
+        transition_video(self.database_path, self.video_id, "SCRIPT_APPROVED")
+        run = self.output_dir / str(self.video_id)
+        run.mkdir(parents=True)
+        (run / "final.mp4").write_bytes(b"video")
+        (run / "thumbnail_3.png").write_bytes(b"image")
+        url = f"/media/{self.video_id}/thumbnail_3.png"
+        self.assertEqual(self._request_bytes(url)[0], 404)
+        transition_video(self.database_path, self.video_id, "RENDERED")
+        endpoint = f"/api/videos/{self.video_id}"
+        detail = self._request(endpoint)[1]
+        self.assertEqual(detail["thumbnails"], [{"index": 3, "url": url}])
+        self.assertEqual(detail["upload_preview"]["title"], "Camera tradeoffs")
+        self.assertEqual(self._request_bytes(url)[2]["Content-Type"], "image/png")
+        for index, expected in ((1, 400), (3, 200)):
+            status, _, _ = self._request(endpoint + "/approve-video", method="POST",
+                payload={"thumbnail_index": index, "made_for_kids": True})
+            self.assertEqual(status, expected)
+        record = get_upload_record(self.database_path, self.video_id)
+        self.assertEqual(record["thumbnail_index"], 3)
+        self.assertEqual(record["made_for_kids"], 1)
+
     def test_rendered_media_is_only_served_after_render_and_supports_ranges(self) -> None:
         status, detail, _ = self._request(f"/api/videos/{self.video_id}")
         self.assertEqual(status, 200)

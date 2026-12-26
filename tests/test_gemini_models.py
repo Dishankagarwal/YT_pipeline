@@ -11,6 +11,21 @@ from yt_tier1_engine.gemini_models import (
 
 
 class GeminiModelFallbackTests(unittest.TestCase):
+    @patch("yt_tier1_engine.gemini_models.time.sleep")
+    def test_search_quota_visits_each_model_once(self, sleep):
+        client = Mock()
+        client.models.generate_content.side_effect = errors.APIError(
+            429, {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Quota exhausted"}},
+        )
+        with self.assertRaises(errors.APIError):
+            generate_content_with_fallback(
+                client, model_chain=("one", "two", "three", "four"), contents="topic",
+                task="grounded research",
+                config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]),
+            )
+        self.assertEqual(client.models.generate_content.call_count, 4)
+        self.assertEqual(sleep.call_args_list, [call(1)] * 3)
+
     def test_configured_model_chain_preserves_order_and_removes_duplicates(self) -> None:
         self.assertEqual(
             configured_model_chain(

@@ -448,6 +448,28 @@ function renderVideoStage(content, data) {
     if (data.captions_url) links.append(mediaLink(data.captions_url, "Download captions"));
     videoSection.append(links);
     videoSection.append(node("p", "panel-intro", "Your rendered video is stored locally. Review it and its captions before any publishing step."));
+    const preview = data.upload_preview;
+    if (preview) {
+      const readiness = section("YouTube upload check");
+      if (preview.error) {
+        readiness.append(node("p", "review-banner", preview.error));
+      } else {
+        readiness.append(node("strong", "", preview.title));
+        const details = disclosure("Description, chapters and credits");
+        details.append(node("p", "upload-copy", preview.description));
+        readiness.append(details);
+        if (data.status === "QA_APPROVED") {
+          const audience = preview.made_for_kids === null ? "Unset" : preview.made_for_kids ? "Made for kids" : "Not made for kids";
+          readiness.append(node("p", "", [audience, preview.thumbnail || "No thumbnail"].join(" · ")));
+        }
+        for (const warning of preview.warnings) {
+          if (data.status === "RENDERED" && warning.startsWith("Audience unset")) continue;
+          readiness.append(node("p", "review-banner", warning));
+        }
+      }
+      readiness.append(node("p", "panel-intro", "Local checks only. Approval saves your choices. Upload is a separate step."));
+      videoSection.append(readiness);
+    }
     if (data.status === "RENDERED") {
       const qa = section("Gate 2 · Human QA approval");
       qa.append(node("p", "", "Confirm the finished video and captions, then record any checklist notes and the synthetic or altered content disclosure."));
@@ -461,14 +483,44 @@ function renderVideoStage(content, data) {
       disclosure.append(new Option("No", "false"), new Option("Yes", "true"));
       disclosureLabel.append(disclosure);
       qa.append(disclosureLabel);
+      const audienceLabel = node("label", "field-label", "Audience");
+      const audience = node("select", "input");
+      audience.required = true;
+      audience.append(new Option("Choose an audience", ""), new Option("No, it’s not made for kids", "no"),
+        new Option("Yes, it’s made for kids", "yes"));
+      audienceLabel.append(audience);
+      qa.append(audienceLabel);
+      const choices = node("div", "thumbnail-choices");
+      if (data.thumbnails.length) {
+        qa.append(node("h4", "", "Choose a thumbnail"), choices);
+        for (const item of data.thumbnails) {
+          const label = node("label");
+          const image = node("img");
+          image.src = item.url;
+          image.alt = "";
+          const input = node("input");
+          input.type = "radio";
+          input.name = "thumbnail";
+          input.value = item.index;
+          input.checked = item === data.thumbnails[0];
+          label.append(image, input, " Option " + item.index);
+          choices.append(label);
+        }
+      }
       const approve = node("button", "button button-warning", "Approve video for upload");
+      approve.disabled = Boolean(preview?.error);
       approve.type = "button";
       approve.addEventListener("click", async () => {
+        if (!audience.reportValidity()) return;
+        const selected = choices.querySelector("input:checked");
         approve.disabled = true;
         try {
           await request(`/api/videos/${data.video_id}/approve-video`, {
             method: "POST",
-            body: JSON.stringify({ notes: notes.value, synthetic_disclosure: disclosure.value === "true" }),
+            body: JSON.stringify({
+              notes: notes.value, synthetic_disclosure: disclosure.value === "true",
+              made_for_kids: audience.value === "yes", thumbnail_index: selected ? Number(selected.value) : null,
+            }),
           });
           showToast("Gate 2 approved. The video is ready for upload.");
           await loadOverview();
@@ -478,7 +530,7 @@ function renderVideoStage(content, data) {
         }
       });
       qa.append(approve);
-      content.append(qa);
+      videoSection.append(qa);
     }
   } else if (data.status === "SCRIPT_APPROVED") {
     videoSection.append(node("p", "", "The approved script is ready for 1080p rendering. This step may use configured voice services and requires FFmpeg."));

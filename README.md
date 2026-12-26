@@ -73,10 +73,10 @@ feeds, scores candidates with Gemini, and prints the IDs of queued videos.
 
 The `research` command is the one-video live test: it selects the highest-scored
 `DISCOVERED` topic (or accepts an explicit `--video-id`) and first tries Gemini
-with native Google Search grounding, retries 429 rate-limit responses with
-bounded exponential backoff, and tries the remaining configured research
-models. If grounding quota is exhausted, it fetches the topic's primary source
-with browser request headers and trafilatura, then asks `gemini-2.5-flash` for a
+with native Google Search grounding. With multiple research models, each 429
+switches to the next model after one second. A single model gets one retry.
+If grounding quota is exhausted, it fetches the topic's primary source
+with browser request headers and trafilatura, then uses `models.direct_research` for a
 source-only dossier without Google Search. If the primary URL is blocked, the
 RSS title and summary can still produce a clearly labeled summary-only draft;
 every evidence item is marked uncorroborated and requires manual fact-checking.
@@ -84,7 +84,7 @@ It validates the structured result locally with Pydantic, stores
 `data/runs/<video-id>/dossier.json`, and advances the video to `RESEARCHED`.
 Model chains are ordered in `config/niche_config.yaml`. Topic scoring starts with
 the high-throughput `gemini-3.5-flash-lite`; grounded research starts with the
-stronger `gemini-3.8-flash`. On 429 / `RESOURCE_EXHAUSTED`, the client retries
+stronger `gemini-3.8-flash`. For calls without Search, the client retries 429 errors
 with bounded backoff, then advances through the remaining configured models.
 Script generation uses its own configured chain with the same failover policy.
 Other API errors do not trigger the direct-source fallback. Google Search
@@ -118,6 +118,24 @@ require `--allow-uncorroborated`. A dossier with no corroborated facts may
 proceed automatically, but the saved package sets `fact_check_required` and
 adds a Gate 1 review warning. The dashboard enables this option with a visible
 single-source warning; fact-check the script before approval.
+
+## Review a rendered video
+
+Under **Video**, select a rendered item. Review the video, upload text,
+citations and thumbnail options. Choose the intended audience and disclosure
+for that specific video. Approval records the choices without uploading.
+The following example is for a general-audience video with synthetic content.
+
+```powershell
+python -m yt_tier1_engine approve-video --video-id $videoId --made-for-kids no --synthetic-disclosure yes --thumbnail 2
+python -m yt_tier1_engine upload --video-id $videoId --privacy private --dry-run
+```
+
+Existing CLI workflows can omit the audience flag to leave the designation
+unset. Without a thumbnail selection the first available thumbnail is used.
+The uploader adds chapters when caption text matches the script and supports
+at least three chapters of ten seconds or more, starting at 00:00. Review
+the preview before upload. Local checks cannot confirm channel eligibility.
 
 ## Connect a YouTube channel
 

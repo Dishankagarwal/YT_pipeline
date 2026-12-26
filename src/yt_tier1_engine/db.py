@@ -175,6 +175,8 @@ def initialize_database(database_path: str | Path) -> None:
             "qa_notes": "TEXT NOT NULL DEFAULT ''",
             "qa_approved_at": "TEXT",
             "synthetic_disclosure": "INTEGER",
+            "made_for_kids": "INTEGER",
+            "thumbnail_index": "INTEGER",
             "youtube_video_id": "TEXT",
             "youtube_url": "TEXT",
         }
@@ -868,15 +870,22 @@ def approve_rendered_video(
     *,
     notes: str = "",
     synthetic_disclosure: bool = False,
+    made_for_kids: bool | None = None,
+    thumbnail_index: int | None = None,
 ) -> str:
     """Atomically record Gate 2 QA approval for a rendered video."""
+    if made_for_kids is not None and type(made_for_kids) is not bool:
+        raise ValueError("Audience must be a boolean or unset.")
+    if thumbnail_index is not None and (type(thumbnail_index) is not int or thumbnail_index not in (1, 2, 3)):
+        raise ValueError("Select thumbnail 1, 2 or 3.")
     now = _utc_now()
     with _connect(database_path) as connection:
         cursor = connection.execute(
             """UPDATE videos SET status = 'QA_APPROVED', qa_notes = ?,
-               qa_approved_at = ?, synthetic_disclosure = ?, updated_at = ?
+               qa_approved_at = ?, synthetic_disclosure = ?, made_for_kids = ?,
+               thumbnail_index = ?, updated_at = ?
                WHERE id = ? AND status = 'RENDERED'""",
-            (notes, now, int(synthetic_disclosure), now, video_id),
+            (notes, now, int(synthetic_disclosure), made_for_kids, thumbnail_index, now, video_id),
         )
         if cursor.rowcount:
             return now
@@ -897,7 +906,8 @@ def uploaded_videos(database_path: str | Path) -> list[tuple[int, str]]:
 def get_upload_record(database_path: str | Path, video_id: int) -> dict[str, object] | None:
     with _connect(database_path) as connection:
         row = connection.execute(
-            "SELECT status, synthetic_disclosure, youtube_video_id, youtube_url FROM videos WHERE id = ?",
+            "SELECT status, synthetic_disclosure, made_for_kids, thumbnail_index, "
+            "youtube_video_id, youtube_url FROM videos WHERE id = ?",
             (video_id,),
         ).fetchone()
     return None if row is None else dict(row)

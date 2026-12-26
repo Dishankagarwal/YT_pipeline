@@ -324,7 +324,7 @@ class ResearchWorkflowTests(unittest.TestCase):
         ]
         generate_content.side_effect = [
             api_error,
-            (SimpleNamespace(text=json.dumps(direct_payload)), "gemini-2.5-flash"),
+            (SimpleNamespace(text=json.dumps(direct_payload)), "gemini-3.5-flash-lite"),
         ]
 
         with self.assertLogs("yt_tier1_engine.research", level="WARNING") as logs:
@@ -343,7 +343,7 @@ class ResearchWorkflowTests(unittest.TestCase):
 
         grounded_call, direct_call = generate_content.call_args_list
         self.assertTrue(grounded_call.kwargs["config"].tools[0].google_search)
-        self.assertEqual(direct_call.kwargs["model_chain"], ("gemini-2.5-flash",))
+        self.assertEqual(direct_call.kwargs["model_chain"], ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
         self.assertFalse(direct_call.kwargs["config"].tools)
         self.assertIsNotNone(direct_call.kwargs["config"].response_json_schema)
         self.assertIn(
