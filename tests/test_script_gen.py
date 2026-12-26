@@ -13,7 +13,7 @@ from yt_tier1_engine.db import (
     list_videos,
     save_research_dossier,
 )
-from yt_tier1_engine.script_gen import generate_script
+from yt_tier1_engine.script_gen import generate_script, prepare_video
 from yt_tier1_engine.usage import usage_summary
 
 
@@ -155,6 +155,80 @@ class ScriptGenerationTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def _prepare(self):
+        return prepare_video(database_path=self.database_path, video_id=self.video_id,
+                             config_path=self.config_path, api_key="test", output_dir=self.root / "runs")
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_resume_reuses_only_validated_matching_checkpoints(self, factory):
+        generate = factory.return_value.models.generate_content
+        package = SimpleNamespace(text=json.dumps(package_payload(self.hook)))
+        body = SimpleNamespace(text=json.dumps(body_payload(self.hook)))
+        generate.side_effect = [package, RuntimeError("interrupted"), body, package, body]
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            self._prepare()
+        with patch("yt_tier1_engine.script_gen.save_script_package", side_effect=ValueError("disk")):
+            with self.assertRaisesRegex(ValueError, "disk"):
+                self._prepare()
+            self.assertEqual(generate.call_count, 3)
+            with self.assertRaisesRegex(ValueError, "disk"):
+                self._prepare()
+            self.assertEqual(generate.call_count, 3)
+        with patch("yt_tier1_engine.script_gen._read_feedback", return_value="Updated input"):
+            script = json.loads(self._prepare().read_text(encoding="utf8"))
+        self.assertEqual(generate.call_count, 5)
+        self.assertEqual(script["editorial_review"]["status"], "unavailable")
+        self.assertTrue(script["fact_check_required"])
+
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_local_fixes_keep_narration_and_restore_near_match(self, factory):
+        hook = "Here is a much shorter hook with a clear question about what happens next."
+        body = body_payload(hook)
+        first = body["scenes"][0]
+        first["narration"] = first["narration"].replace("a clear", "a clean")
+        for scene in body["scenes"][5:8]:
+            scene.update(visual_type="callout_card", visual_search_terms=None)
+        generate = factory.return_value.models.generate_content
+        generate.side_effect = [SimpleNamespace(text=json.dumps(item)) for item in (package_payload(hook), body)]
+        script = json.loads(self._prepare().read_text(encoding="utf8"))
+        self.assertTrue(script["scenes"][0]["narration"].startswith(hook))
+        self.assertGreaterEqual(len(script["adjustments"]), 2)
+        self.assertLessEqual(script["custom_visual_ratio"], 0.6)
+        self.assertEqual(generate.call_count, 2)
+
+    @patch("yt_tier1_engine.script_gen.research_excerpts")
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_review_runs_once_and_never_approves(self, factory, excerpts):
+        excerpts.return_value = [{"url": "https://example.org/filing", "text": "Filing text with 15 in revenue."}]
+        findings = [{"scene_id": i, "verdict": "supported", "reason": "Supported",
+                     "citations": [{"fact_ref": "fact_1", "source_id": 0, "quote": "Filing text with 15"}]}
+                    for i in range(11)]
+        generate = factory.return_value.models.generate_content
+        generate.side_effect = [SimpleNamespace(text=json.dumps(item)) for item in (
+            package_payload(self.hook), body_payload(self.hook), {"findings": findings},
+        )]
+        script = json.loads(self._prepare().read_text(encoding="utf8"))
+        self.assertEqual(generate.call_count, 3)
+        self.assertIn("Filing text with 15 in revenue.", generate.call_args.kwargs["contents"])
+        self.assertEqual(script["editorial_review"]["status"], "needs_review")
+        self.assertEqual(script["editorial_review"]["findings"][1]["verdict"], "uncertain")
+        self.assertEqual(list_videos(self.database_path)[0].status, "PACKAGED")
+        self.assertTrue(script["human_review_required"])
+
+    @patch("yt_tier1_engine.script_gen.research_excerpts")
+    @patch("yt_tier1_engine.script_gen.genai.Client")
+    def test_review_quota_error_stops_after_one_attempt_and_flags(self, factory, excerpts):
+        from google.genai import errors
+        excerpts.return_value = [{"url": "https://example.org/filing", "text": "Some evidence."}]
+        generate = factory.return_value.models.generate_content
+        generate.side_effect = [SimpleNamespace(text=json.dumps(package_payload(self.hook))),
+                                SimpleNamespace(text=json.dumps(body_payload(self.hook))),
+                                errors.APIError(429, {"error": {"status": "RESOURCE_EXHAUSTED"}})]
+        script = json.loads(self._prepare().read_text(encoding="utf8"))
+        self.assertEqual(generate.call_count, 3)
+        self.assertTrue(script["fact_check_required"])
+        self.assertEqual(script["editorial_review"]["status"], "unavailable")
 
     def _replace_dossier(self, dossier: dict) -> None:
         connection = sqlite3.connect(self.database_path)

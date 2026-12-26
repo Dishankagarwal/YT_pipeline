@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
+from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, TypeVar
 
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+try:
+    from httpx import HTTPError
+except ImportError:  # Newer google-genai installs may ship only httpx2.
+    from httpx2 import HTTPError
+
 from yt_tier1_engine.analytics_loop import SAMPLE_HEADER
 from yt_tier1_engine.db import (
+    draft_checkpoint,
+    get_dashboard_video,
     get_research_dossier,
+    research_excerpts,
+    save_draft_checkpoint,
     get_researched_video_id,
     save_script_package,
 )
@@ -24,7 +36,8 @@ from yt_tier1_engine.gemini_models import (
 )
 from yt_tier1_engine.gemini_schema import gemini_json_schema
 from yt_tier1_engine.ingest import load_config
-from yt_tier1_engine.research import EvidenceClaim, ResearchDossier
+from yt_tier1_engine.research import EvidenceClaim, ResearchDossier, research_video
+from yt_tier1_engine.review import EditorialReview, ReviewResponse, check_review, review_items, review_prompt
 
 FORMAT_STYLES = ("case_study", "chronological", "comparison")
 CUSTOM_VISUAL_TYPES = {"custom_chart", "callout_card", "primary_doc"}
@@ -58,9 +71,8 @@ class PackagingPass(BaseModel):
             raise ValueError("selected_title must be one of title_variants.")
         if len({item.visual_concept.casefold() for item in self.thumbnail_concepts}) != 3:
             raise ValueError("thumbnail_concepts must be visually distinct.")
-        word_count = len(self.hook_30s_text.split())
-        if not 75 <= word_count <= 90:
-            raise ValueError("The opening hook must contain 75-90 words.")
+        if not self.hook_30s_text.strip():
+            raise ValueError("The opening hook cannot be empty.")
         return self
 
 
@@ -136,6 +148,7 @@ class ScriptScene(BaseModel):
     key_takeaway: str = ""
     claim_refs: list[str]
     source_urls: list[str]
+    chart_dataset_ref: str | None = None
     chart_spec: dict[str, Any] | None = None
 
 
@@ -155,6 +168,8 @@ class ScriptArtifact(BaseModel):
     review_flags: list[str]
     fact_check_required: bool = False
     human_review_required: Literal[True] = True
+    editorial_review: EditorialReview | None = None
+    adjustments: list[str] = Field(default_factory=list)
     scenes: list[ScriptScene]
 
 
@@ -229,6 +244,47 @@ def _validate_packaging(
 
 def _format_style_for_video(video_id: int) -> str:
     return FORMAT_STYLES[(video_id - 1) % len(FORMAT_STYLES)]
+
+
+def _align_body(body: BodyPass, package: PackagingPass) -> list[str]:
+    """Fix small formatting and visual-planning mistakes without adding claims."""
+    changes = []
+    first = body.scenes[0]
+    hook = package.hook_30s_text
+    if not first.narration.startswith(hook):
+        # Only replace a near-identical opening at an actual sentence boundary.
+        ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", first.narration)
+                if 0.8 * len(hook) <= m.end() <= 1.2 * len(hook)]
+        matches = [(SequenceMatcher(None, hook, first.narration[:end], autojunk=False).ratio(), end)
+                   for end in ends]
+        score, end = max(matches, default=(0, 0))
+        if score >= 0.93:
+            first.narration = hook + first.narration[end:]
+            changes.append("Restored the matching opening from the title and hook pass.")
+    lengths = [len(s.narration.split()) for s in body.scenes]
+    if not all(lengths):
+        raise ValueError("Every scene needs spoken narration.")
+    total = sum(lengths)
+    custom = sum(n for n, s in zip(lengths, body.scenes) if s.visual_type in CUSTOM_VISUAL_TYPES)
+    # Prefer changing the fewest cards. Never discard a chart or primary document.
+    while not 0.4 <= custom / total <= 0.6:
+        increase = custom < total / 2
+        target = "stock_video" if increase else "callout_card"
+        options = []
+        for i, scene in enumerate(body.scenes):
+            if scene.visual_type != target:
+                continue
+            new_count = custom + (lengths[i] if increase else -lengths[i])
+            if abs(new_count - total / 2) < abs(custom - total / 2):
+                options.append((abs(new_count - total / 2), i, new_count))
+        if not options:
+            break
+        _, index, custom = min(options)
+        scene = body.scenes[index]
+        scene.visual_type = "callout_card" if increase else "stock_video"
+        scene.visual_search_terms = None if increase else " ".join(scene.on_screen_text.split()[:4])
+        changes.append(f"Scene {scene.scene_id} now uses {scene.visual_type.replace('_', ' ')} for visual balance.")
+    return changes
 
 
 def _validate_body(
@@ -336,6 +392,7 @@ def _build_script_artifact(
                 key_takeaway=scene.key_takeaway,
                 claim_refs=scene.claim_refs,
                 source_urls=list(dict.fromkeys(source_urls)),
+                chart_dataset_ref=scene.chart_dataset_ref,
                 chart_spec=chart_spec,
             )
         )
@@ -380,6 +437,9 @@ def _read_feedback(path: str | Path) -> str:
         ) from error
 
 
+ResponseModel = TypeVar("ResponseModel", bound=BaseModel)
+
+
 def _structured_response(
     client: Any,
     *,
@@ -387,24 +447,46 @@ def _structured_response(
     video_id: int,
     model_chain: tuple[str, ...],
     prompt: str,
-    response_model: type[BaseModel],
+    response_model: type[ResponseModel],
     task: str,
-) -> str:
+    validate: Callable[[ResponseModel], None],
+    report: Callable[[int, str], None],
+    progress: int,
+    single_attempt: bool = False,
+) -> ResponseModel:
+    schema = gemini_json_schema(response_model)
+    key = hashlib.sha256(json.dumps(
+        [model_chain, schema, prompt, single_attempt], sort_keys=True,
+    ).encode()).hexdigest()
+    cached = draft_checkpoint(database_path, video_id, task, key)
+    if cached:
+        try:
+            parsed = response_model.model_validate_json(cached)
+            validate(parsed)
+        except ValueError:
+            pass
+        else:
+            report(progress, f"Resuming from saved {task}")
+            return parsed
     response, _used_model = generate_content_with_fallback(
         client,
         model_chain=model_chain,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_json_schema=gemini_json_schema(response_model),
-            temperature=0.4,
+            response_json_schema=schema,
+            temperature=0.0 if single_attempt else 0.4,
         ),
         task=task,
+        single_attempt=single_attempt,
         database_path=database_path, video_id=video_id,
     )
     if not getattr(response, "text", None):
         raise RuntimeError(f"Gemini returned an empty {task} response.")
-    return response.text
+    parsed = response_model.model_validate_json(response.text)
+    validate(parsed)
+    save_draft_checkpoint(database_path, video_id, task, key, response.text)
+    return parsed
 
 
 def _packaging_prompt(
@@ -535,6 +617,31 @@ def _body_prompt(
     )
 
 
+def prepare_video(
+    *, database_path: str | Path, video_id: int, config_path: str | Path,
+    api_key: str | None, output_dir: str | Path,
+    progress_callback: Callable[[int, str], None] | None = None,
+) -> Path:
+    """Run or resume through script review. Only a human can advance Gate 1."""
+    report = progress_callback or (lambda _progress, _message: None)
+    video = get_dashboard_video(database_path, video_id)
+    if video is None or video.status not in {"DISCOVERED", "RESEARCHED"}:
+        raise ValueError("Prepare requires a discovered or researched video.")
+    if video.status == "DISCOVERED":
+        research_video(
+            database_path=database_path, video_id=video_id, config_path=config_path,
+            api_key=api_key, output_dir=output_dir,
+            progress_callback=lambda percent, message: report(round(percent * 0.4), message),
+        )
+    else:
+        report(40, "Resuming from saved research")
+    return generate_script(
+        database_path=database_path, video_id=video_id, config_path=config_path,
+        api_key=api_key, output_dir=output_dir, allow_uncorroborated=True,
+        progress_callback=lambda percent, message: report(40 + round(percent * 0.6), message),
+    )
+
+
 def generate_script(
     *,
     database_path: str | Path,
@@ -578,54 +685,64 @@ def generate_script(
     try:
         client = gemini_client(api_key)
         report(10, "Asking Gemini for titles, thumbnails, and opening hook")
-        package = PackagingPass.model_validate_json(
-            _structured_response(
-                client,
-                model_chain=model_chain,
-                prompt=_packaging_prompt(
-                    dossier,
-                    claim_catalog,
-                    weekly_feedback,
-                    allow_uncorroborated=allow_uncorroborated,
-                ),
-                response_model=PackagingPass,
-                task="script packaging",
-                database_path=database_path, video_id=resolved_video_id,
-            )
+        package = _structured_response(
+            client, model_chain=model_chain, database_path=database_path, video_id=resolved_video_id,
+            prompt=_packaging_prompt(dossier, claim_catalog, weekly_feedback,
+                                     allow_uncorroborated=allow_uncorroborated),
+            response_model=PackagingPass, task="script packaging", report=report, progress=12,
+            validate=lambda p: _validate_packaging(
+                p, claim_catalog, allow_uncorroborated=allow_uncorroborated,
+            ),
         )
-        _validate_packaging(
-            package,
-            claim_catalog,
-            allow_uncorroborated=allow_uncorroborated,
-        )
+        adjustments = []
+
+        def validate_body(body: BodyPass) -> None:
+            adjustments[:] = _align_body(body, package)
+            _validate_body(body, package, claim_catalog, chart_catalog, expected_format)
+
         report(48, "Packaging checked; asking Gemini for narration scenes")
-        body = BodyPass.model_validate_json(
-            _structured_response(
-                client,
-                model_chain=model_chain,
-                prompt=_body_prompt(
-                    dossier,
-                    package,
-                    claim_catalog,
-                    chart_catalog,
-                    weekly_feedback,
-                    expected_format,
-                ),
-                response_model=BodyPass,
-                task="script body",
-                database_path=database_path, video_id=resolved_video_id,
-            )
+        body = _structured_response(
+            client, model_chain=model_chain, database_path=database_path, video_id=resolved_video_id,
+            prompt=_body_prompt(dossier, package, claim_catalog, chart_catalog, weekly_feedback, expected_format),
+            response_model=BodyPass, task="script body", report=report, progress=50,
+            validate=validate_body,
         )
         report(84, "Checking scene order, claims, and visual structure")
         artifact = _build_script_artifact(
-            video_id=resolved_video_id,
-            dossier=dossier,
-            package=package,
-            body=body,
-            claim_catalog=claim_catalog,
-            claim_models=claim_models,
-            chart_catalog=chart_catalog,
+            video_id=resolved_video_id, dossier=dossier, package=package, body=body,
+            claim_catalog=claim_catalog, claim_models=claim_models, chart_catalog=chart_catalog,
         )
+        artifact.adjustments = adjustments
+        report(87, "Comparing the script with saved source excerpts")
+        excerpts = research_excerpts(database_path, resolved_video_id)
+        reviewer = config["models"].get("reviewer")
+        if reviewer and excerpts:
+            items = review_items(artifact.model_dump(mode="json"), package.hook_fact_ref, claim_catalog)
+            try:
+                def validate_review(result: ReviewResponse) -> None:
+                    artifact.editorial_review = check_review(result, items, claim_catalog, excerpts, reviewer)
+
+                _structured_response(
+                    client, model_chain=(reviewer,), database_path=database_path, video_id=resolved_video_id,
+                    prompt=review_prompt(items, claim_catalog, excerpts), response_model=ReviewResponse,
+                    task="script review", report=report, progress=90, single_attempt=True, validate=validate_review,
+                )
+            except (genai.errors.APIError, HTTPError, ValueError, RuntimeError, OSError) as error:
+                reason = "Daily request limit reached." if "Daily Gemini limit" in str(error) else (
+                    "The review request failed or returned incomplete evidence."
+                )
+                artifact.editorial_review = EditorialReview(
+                    status="unavailable", message=reason + " Check all claims manually.",
+                )
+        else:
+            artifact.editorial_review = EditorialReview(
+                status="unavailable", message=(
+                    "No saved full-text excerpts. Verify claims against original sources."
+                    if not excerpts else "AI review disabled. Check the claims manually."
+                ),
+            )
+        if artifact.editorial_review.status != "checked":
+            artifact.fact_check_required = True
     except genai.errors.APIError as error:
         raise RuntimeError(f"Gemini script generation failed: {error}") from error
     finally:

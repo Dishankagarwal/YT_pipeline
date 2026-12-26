@@ -235,6 +235,16 @@ function renderJobs(jobs) {
     } else if (job.result && job.result.path) {
       row.append(node("p", "job-message", `Saved: ${job.result.path}`));
     }
+    if (job.status === "succeeded" && ["prepare", "draft"].includes(job.operation) &&
+        state.videos.some(video => video.video_id === job.video_id && video.status === "PACKAGED")) {
+      const open = node("button", "button button-secondary", "Review script");
+      open.type = "button";
+      open.onclick = () => {
+        state.selectedId = job.video_id;
+        setActiveStep("script");
+      };
+      row.append(open);
+    }
     if (job.status === "failed" && job.retryable) {
       const actions = node("div", "job-actions");
       const retryButton = node("button", "button button-secondary retry-button", "Retry task");
@@ -386,13 +396,16 @@ function renderDetail(data) {
   if (state.activeStep === "discover") {
     const story = section("Story idea");
     story.append(node("p", "", "Your source is queued. Continue to Research when you are ready to build an evidence-backed dossier."));
+    story.append(node("p", "panel-intro", "Run research, drafting and source review in one task. Uses Gemini and stops before rendering."));
+    story.append(actionButton("Prepare for Gate 1", "prepare", data.video_id, "button-primary"));
     story.append(navigationButton("Continue to Research", "research"));
     content.append(story);
   } else if (state.activeStep === "research") {
     if (data.status === "DISCOVERED") {
       const research = section("Research this story");
       research.append(node("p", "", "Gather source-backed claims, a timeline, and useful data. A Gemini request is required and may be limited by your current API quota."));
-      research.append(actionButton("Start research", "research", data.video_id, "button-primary"));
+      research.append(actionButton("Prepare for Gate 1", "prepare", data.video_id, "button-primary"));
+      research.append(actionButton("Start research", "research", data.video_id, "button-secondary"));
       content.append(research);
     } else if (data.dossier) {
       renderDossier(content, data.dossier);
@@ -414,7 +427,7 @@ function renderDetail(data) {
       content.append(draft);
     } else if (data.status === "PACKAGED" && data.script) {
       if (data.script.fact_check_required) {
-        content.append(node("p", "review-banner", "Gate 1 fact-check required: verify uncorroborated claims and chart data before approving."));
+        content.append(node("p", "review-banner", "Gate 1 fact-check required. Check flagged statements, sources and charts before approving."));
       } else {
         content.append(node("p", "review-banner", "Human review required: check factual claims, citations, narration, and visual direction before approving."));
       }
@@ -579,7 +592,7 @@ function actionButton(label, action, videoId, className) {
         body: JSON.stringify({}),
       });
       if (response.job) {
-        const jobLabels = { research: "Research", draft: "Script generation", build: "Video build" };
+        const jobLabels = { prepare: "Research and script review", research: "Research", draft: "Script generation", build: "Video build" };
         showToast(`${jobLabels[action] || "Task"} queued.`);
       } else {
         state.selectedId = videoId;
@@ -673,6 +686,29 @@ function renderClaim(claim) {
 }
 
 function renderScript(content, script) {
+  const review = script.editorial_review;
+  if (review) {
+    const panel = section("Source review");
+    panel.append(node("p", review.status === "checked" ? "panel-intro" : "review-banner", review.message));
+    if (review.model) panel.append(node("p", "panel-intro", "Reviewed by " + review.model + " using saved excerpts. Quotes are checked locally. The model can still misinterpret them."));
+    const evidence = disclosure("Sections with matching excerpts");
+    const findings = review.findings || [];
+    for (const finding of findings) {
+      const title = finding.scene_id ? "Scene " + finding.scene_id : "Title, hook and thumbnails";
+      const card = node("article", "claim-card");
+      card.append(node("strong", "", title + " · " + finding.verdict));
+      card.append(node("p", "", finding.reason));
+      for (const citation of finding.citations) {
+        const url = review.source_urls[citation.source_id];
+        card.append(node("blockquote", "claim-text", citation.quote));
+        card.append(safeLink(url, citation.fact_ref + " · " + hostname(url)));
+      }
+      (finding.verdict === "supported" ? evidence : panel).append(card);
+    }
+    if (findings.some(f => f.verdict === "supported")) panel.append(evidence);
+    for (const change of script.adjustments || []) panel.append(node("p", "panel-intro", change));
+    content.append(panel);
+  }
   const packageSection = section("Script package");
   packageSection.append(node("p", "", `Selected title: ${script.selected_title || "—"} · ${script.narration_word_count || 0} narration words · ${script.format_style || "format not set"}`));
   if (script.hook_30s_text) {

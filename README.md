@@ -75,7 +75,7 @@ The `research` command is the one-video live test: it selects the highest-scored
 `DISCOVERED` topic (or accepts an explicit `--video-id`) and first tries Gemini
 with native Google Search grounding. With multiple research models, each 429
 switches to the next model after one second. A single model gets one retry.
-If grounding quota is exhausted, it fetches the topic's primary source
+If grounding exhausts all models on 429 or 503, it fetches the topic's primary source
 with browser request headers and trafilatura, then uses `models.direct_research` for a
 source-only dossier without Google Search. If the primary URL is blocked, the
 RSS title and summary can still produce a clearly labeled summary-only draft;
@@ -92,6 +92,28 @@ grounding may have separate quotas or billing from model RPM/RPD limits.
 API-backed scoring and research can incur usage charges. Claims carry source
 URLs, corroboration status, and uncertainty flags; model output is not a
 substitute for editorial verification.
+
+## Prepare for Gate 1
+
+Select a story under Discover and click **Prepare for Gate 1**, or run
+
+```powershell
+python -m yt_tier1_engine prepare --video-id 1
+```
+
+This runs research, drafting and source review, then stops for human approval.
+It allows single-source drafts and keeps their warnings. Retry with the same ID
+to resume from saved research. SQLite checkpoints reuse validated packaging,
+body and review responses when the prompt, schema and model settings match.
+
+With saved article excerpts the reviewer uses at most one extra Gemini request
+per attempt. It receives the excerpts and script, checks packaging and scenes,
+and suggests corrections. Local checks flag missing quotes and mismatched
+figures. Matching text does not guarantee a correct interpretation. Open
+**Review script** to inspect flags and citations before approving.
+Older dossiers without excerpts, summary-only drafts and reviewer failures
+require manual verification. Set `models.reviewer` to `null` in
+`config/niche_config.yaml` to skip the extra request.
 
 ## Generate a script draft
 

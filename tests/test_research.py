@@ -13,6 +13,7 @@ from yt_tier1_engine.db import (
     get_discovered_video,
     initialize_database,
     list_videos,
+    research_excerpts,
 )
 from yt_tier1_engine.gemini_schema import gemini_json_schema
 from yt_tier1_engine.ingest import USER_AGENT
@@ -187,6 +188,8 @@ class ResearchWorkflowTests(unittest.TestCase):
         dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
         self.assertEqual(dossier["claims"][0]["source_url"], "https://example.org/primary")
         self.assertTrue(dossier_path.exists())
+        self.assertEqual(research_excerpts(self.database_path, self.video_id)[0]["text"],
+                         "Extracted primary source content.")
         self.assertEqual(list_videos(self.database_path)[0].status, "RESEARCHED")
         self.assertEqual(client.models.generate_content.call_count, 1)
         self.assertIn("Asking Gemini to research and cite sources", [item[1] for item in progress_updates])
@@ -413,6 +416,7 @@ class ResearchWorkflowTests(unittest.TestCase):
         )
         prompt = generate_content.call_args.kwargs["contents"]
         self.assertIn("RSS title and summary", prompt)
+        self.assertEqual(research_excerpts(self.database_path, self.video_id), [])
         self.assertIn("Example candidate background", prompt)
         self.assertIn("source URL was blocked from automated fetching", prompt)
         self.assertTrue(

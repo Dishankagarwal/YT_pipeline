@@ -49,6 +49,7 @@ feeds:
     url: "https://techcrunch.com/feed/"
 
 models:
+  reviewer: "gemini-3.5-flash-lite"
   # Ordered primary-to-fallback chains; quota errors advance to the next model.
   direct_research:
     - "gemini-3.5-flash-lite"

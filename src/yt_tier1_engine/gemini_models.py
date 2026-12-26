@@ -54,6 +54,7 @@ def generate_content_with_fallback(
     task: str,
     database_path: str | Path | None = None,
     video_id: int | None = None,
+    single_attempt: bool = False,
 ) -> tuple[Any, str]:
     logger = logging.getLogger(__name__)
     for model_index, model in enumerate(model_chain):
@@ -69,6 +70,8 @@ def generate_content_with_fallback(
                     result["response"] = response
                 return response, model
             except genai.errors.APIError as error:
+                if single_attempt:
+                    raise
                 quota_error = error.code == 429 or error.status == "RESOURCE_EXHAUSTED"
                 unavailable_error = error.code == 503 or error.status == "UNAVAILABLE"
                 if not quota_error and not unavailable_error:

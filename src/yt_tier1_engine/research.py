@@ -372,6 +372,7 @@ def research_video(
 
     client = None
     research_mode = "grounded"
+    summary_only = False
     grounded_sources: list[dict[str, str]] = []
     extracted_sources: list[dict[str, str]] = []
     try:
@@ -390,16 +391,15 @@ def research_video(
                 database_path=database_path, video_id=video_id,
             )
         except genai.errors.APIError as error:
-            if error.code != 429 and error.status != "RESOURCE_EXHAUSTED":
+            if error.code not in (429, 503) and error.status not in ("RESOURCE_EXHAUSTED", "UNAVAILABLE"):
                 raise
             research_mode = "direct-source"
             report(42, "Grounded search unavailable; preparing the primary source")
             LOGGER.warning(
-                "Google Search grounding quota exhausted for video %s; "
+                "Google Search grounding unavailable for video %s; "
                 "falling back to direct-source research.",
                 video_id,
             )
-            summary_only = False
             try:
                 extracted_sources = _extract_grounded_text(
                     [{"url": topic.source_url, "title": topic.topic_title}],
@@ -506,7 +506,9 @@ def research_video(
         raise RuntimeError(f"Unable to write dossier file {dossier_path}: {error}") from error
 
     try:
-        save_research_dossier(database_path, video_id, dossier_json)
+        # A feed blurb is useful context, but cannot independently verify itself.
+        save_research_dossier(database_path, video_id, dossier_json,
+                              excerpts=[] if summary_only else extracted_sources)
     except (ValueError, LookupError, sqlite3.Error):
         dossier_path.unlink(missing_ok=True)
         raise

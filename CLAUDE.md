@@ -59,7 +59,7 @@ approval, or revenue.
   up to three times before failover; 503 / `UNAVAILABLE` errors retry once and
   then fail over to the next configured model. Other API errors remain explicit.
 - Research first uses Gemini Google Search grounding with bounded quota retries
-  and configured model failover. If grounding quota is exhausted, it extracts the
+  and configured model failover. On exhausted 429 or 503 responses it extracts the
   topic's primary source with browser headers and trafilatura, then retries
   dossier generation using `models.direct_research` without search tools. If that URL is
   blocked, an RSS title/summary-only draft is permitted and all evidence is
@@ -67,8 +67,13 @@ approval, or revenue.
 - Pydantic validates claim-level source/corroboration/uncertainty fields locally.
   Dossier citations are checked against fetched or grounding-metadata URLs;
   unsupported URLs abort without advancing state.
-- Successful research persists a JSON dossier and advances its video to
-  `RESEARCHED` atomically.
+- Successful research saves the dossier and extracted article excerpts and
+  advances its video to `RESEARCHED` atomically. Exclude RSS blurbs from review.
+- `prepare --video-id <id>` resumes through Gate 1 using validated SQLite
+  checkpoints for packaging, script body and review. Allow single-source drafts
+  with manual verification. With excerpts, `models.reviewer` gets one attempt
+  to check packaging and scenes. Validate citations and figures locally.
+  Missing or failed review requires manual checks. Never auto-approve either gate.
 - Script generation uses a packaging pass followed by a dossier-grounded body
   pass, persists `script.json` and advances `RESEARCHED` -> `PACKAGED`.
 - Script scenes cite dossier claim references; chart specs and description

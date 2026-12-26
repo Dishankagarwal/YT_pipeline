@@ -36,7 +36,7 @@ from yt_tier1_engine.db import (
 )
 from yt_tier1_engine.ingest import IngestResult, ingest_topics
 from yt_tier1_engine.research import research_video
-from yt_tier1_engine.script_gen import generate_script
+from yt_tier1_engine.script_gen import generate_script, prepare_video
 from yt_tier1_engine.upload_yt import _prepare_metadata, youtube_credential_paths
 from yt_tier1_engine.usage import set_daily_limit, usage_summary
 from yt_tier1_engine.validation import validate_topic
@@ -93,7 +93,10 @@ class JobManager:
     ) -> dict[str, Any]:
         with self._lock:
             if any(
-                job["operation"] == operation
+                (job["operation"] == operation or (
+                    "prepare" in (job["operation"], operation)
+                    and {job["operation"], operation} <= {"prepare", "draft", "research"}
+                ))
                 and job["video_id"] == video_id
                 and job["status"] in {"queued", "running"}
                 for job in self._jobs.values()
@@ -594,7 +597,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _submit_video_job(self, operation: str, video_id: int) -> dict[str, Any]:
         progress_action = None
-        if operation == "research":
+        if operation == "prepare":
+            action = partial(
+                prepare_video, database_path=self.state.database_path, video_id=video_id,
+                config_path=self.state.config_path, output_dir=self.state.output_dir,
+                api_key=os.environ.get("GEMINI_API_KEY"),
+            )
+            progress_action = lambda report: action(progress_callback=report)
+        elif operation == "research":
             action = lambda: research_video(
                 database_path=self.state.database_path,
                 video_id=video_id,
@@ -718,7 +728,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
 
             match = re.fullmatch(
-                r"/api/videos/(\d+)/(research|draft|approve-script|build|approve-video)",
+                r"/api/videos/(\d+)/(research|prepare|draft|approve-script|build|approve-video)",
                 path,
             )
             if match:
@@ -750,6 +760,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         made_for_kids=payload.get("made_for_kids"), thumbnail_index=index,
                     )
                     self._send_json(200, {"video_id": video_id, "status": "QA_APPROVED"})
+                    return
+                if operation == "prepare":
+                    if video.status not in {"DISCOVERED", "RESEARCHED"}:
+                        self._send_json(409, {"error": "Prepare requires a discovered or researched video."})
+                        return
+                    self._send_json(202, {"job": self._submit_video_job(operation, video_id)})
                     return
                 if operation in {"research", "draft"}:
                     expected_status = (

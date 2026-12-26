@@ -369,6 +369,23 @@ class DashboardTests(unittest.TestCase):
             generate_script_mock.call_args.kwargs["allow_uncorroborated"]
         )
 
+    @patch("yt_tier1_engine.dashboard.prepare_video", return_value=Path("script.json"))
+    def test_prepare_job_and_state_guard(self, prepare):
+        endpoint = f"/api/videos/{self.video_id}/prepare"
+        status, response, _ = self._request(endpoint, method="POST", payload={})
+        self.assertEqual(status, 202)
+        for _ in range(100):
+            job = self.jobs.get(response["job"]["job_id"])
+            if job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(job["status"], "succeeded")
+        self.assertEqual(prepare.call_args.kwargs["video_id"], self.video_id)
+        transition_video(self.database_path, self.video_id, "RESEARCHED")
+        transition_video(self.database_path, self.video_id, "PACKAGED")
+        self.assertEqual(self._request(endpoint, method="POST", payload={})[0], 409)
+        prepare.assert_called_once()
+
     def test_manual_topic_duplicate_is_reported_as_conflict(self) -> None:
         status, response, _ = self._request(
             "/api/topics",
